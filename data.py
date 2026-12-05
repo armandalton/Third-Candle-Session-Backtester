@@ -1,3 +1,4 @@
+
 import os
 import time
 import requests
@@ -13,8 +14,15 @@ from config import (
     CACHE_DIR,
 )
 
-from validation import validate_ohlcv, DataValidationError
+from validation import (
+    validate_ohlcv,
+    DataValidationError,
+)
 
+
+# =========================================================
+# TIME HELPERS
+# =========================================================
 
 def to_utc(value):
     timestamp = pd.Timestamp(value)
@@ -28,31 +36,36 @@ def to_utc(value):
 
 
 def to_milliseconds(value):
-    return int(
-        to_utc(value).timestamp() * 1000
-    )
+    return int(to_utc(value).timestamp() * 1000)
 
 
 def normalize_timestamp(value):
     value = int(value)
 
-    # Convert seconds to milliseconds if needed.
     if value < 100_000_000_000:
         value *= 1000
 
     return value
 
 
+# =========================================================
+# HTTP SESSION
+# =========================================================
+
 def create_session():
     session = requests.Session()
 
     session.headers.update({
         "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent": "ThirdCandleBacktester/2.0",
+        "User-Agent": "ThirdCandleBacktester/3.0",
     })
 
     return session
 
+
+# =========================================================
+# XT API REQUEST
+# =========================================================
 
 def request_page(
     session,
@@ -65,9 +78,9 @@ def request_page(
     params = {
         "symbol": symbol,
         "interval": "1m",
-        "startTime": start_ms,
-        "endTime": end_ms,
-        "limit": API_LIMIT,
+        "startTime": int(start_ms),
+        "endTime": int(end_ms),
+        "limit": min(int(API_LIMIT), 1500),
     }
 
     last_error = None
@@ -93,19 +106,19 @@ def request_page(
 
             if not isinstance(payload, dict):
                 raise RuntimeError(
-                    "XT returned a non-object response."
+                    "XT returned an invalid JSON object."
                 )
 
             if str(payload.get("returnCode")) != "0":
                 raise RuntimeError(
-                    f"XT returnCode error: {payload}"
+                    f"XT API error: {payload}"
                 )
 
             rows = payload.get("result")
 
             if not isinstance(rows, list):
                 raise RuntimeError(
-                    f"Unexpected XT result format: {payload}"
+                    f"Invalid result format: {payload}"
                 )
 
             return rows
@@ -125,14 +138,20 @@ def request_page(
                 f"{exc} | wait={wait}s"
             )
 
-            time.sleep(wait)
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(wait)
 
     raise RuntimeError(
         f"XT request failed for {symbol}: {last_error}"
     )
 
 
+# =========================================================
+# PARSE API RESPONSE
+# =========================================================
+
 def parse_rows(rows):
+
     parsed = []
 
     for row in rows:
@@ -153,7 +172,12 @@ def parse_rows(rows):
                 "turnover": float(row.get("v", 0)),
             })
 
-        except (KeyError, TypeError, ValueError):
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+
             continue
 
     if not parsed:
@@ -182,18 +206,28 @@ def parse_rows(rows):
     return df
 
 
+# =========================================================
+# FULL HISTORICAL DOWNLOAD
+# BACKWARD PAGINATION
+# =========================================================
+
 def download_ohlcv(
     symbol,
     start_time,
     end_time,
 ):
     """
-    Download the entire requested range.
+    Download the entire requested 1-minute range.
 
-    Pagination is based on the newest timestamp
-    actually received, not on the number of rows.
+    Pagination direction:
+        Newest candles -> Older candles.
 
-    A short page does NOT mean the download is complete.
+    Each next request uses the oldest timestamp
+    received in the previous page.
+
+    Short pages do not mean the download is complete.
+
+    Final validation requires every expected minute.
     """
 
     start = to_utc(start_time)
@@ -208,107 +242,142 @@ def download_ohlcv(
 
     all_pages = []
 
-    cursor_ms = start_ms
+    # Begin at the end of the requested period.
+    cursor_end_ms = end_ms
 
-    previous_newest = None
+    previous_oldest_ms = None
 
-    while cursor_ms <= end_ms:
+    total_downloaded = 0
 
-        rows = request_page(
-            session,
-            symbol,
-            cursor_ms,
-            end_ms,
-        )
+    page_number = 0
 
-        if not rows:
+    try:
 
-            raise DataValidationError(
-                f"{symbol}: XT returned an empty page "
-                f"before the requested range was complete. "
-                f"Cursor={pd.to_datetime(cursor_ms, unit='ms', utc=True)}"
+        while cursor_end_ms >= start_ms:
+
+            page_number += 1
+
+            rows = request_page(
+                session,
+                symbol,
+                start_ms,
+                cursor_end_ms,
             )
 
-        page = parse_rows(rows)
-
-        if page.empty:
-
-            raise DataValidationError(
-                f"{symbol}: XT returned rows but none "
-                f"could be parsed."
-            )
-
-        page = page[
-            (page.index >= start)
-            & (page.index < end)
-        ]
-
-        if page.empty:
-
-            raise DataValidationError(
-                f"{symbol}: page contains no candles "
-                f"inside the requested range."
-            )
-
-        newest_ms = int(
-            page.index.max().timestamp() * 1000
-        )
-
-        oldest_ms = int(
-            page.index.min().timestamp() * 1000
-        )
-
-        if previous_newest is not None:
-
-            if newest_ms <= previous_newest:
+            if not rows:
 
                 raise DataValidationError(
-                    f"{symbol}: pagination did not advance. "
-                    f"Previous newest={previous_newest}, "
-                    f"current newest={newest_ms}"
+                    f"{symbol}: XT returned an empty page "
+                    f"before reaching the beginning of "
+                    f"the requested period. "
+                    f"Page={page_number}, "
+                    f"Cursor={pd.to_datetime(cursor_end_ms, unit='ms', utc=True)}"
                 )
 
-        all_pages.append(page)
+            page = parse_rows(rows)
 
-        previous_newest = newest_ms
+            if page.empty:
 
-        print(
-            f"[DOWNLOAD] {symbol} | "
-            f"page candles={len(page)} | "
-            f"total rows={sum(len(x) for x in all_pages)} | "
-            f"latest={page.index.max()}"
-        )
+                raise DataValidationError(
+                    f"{symbol}: API returned rows "
+                    f"but none could be parsed. "
+                    f"Page={page_number}"
+                )
 
-        # Move one minute beyond the newest received candle.
-        next_cursor = newest_ms + 60_000
+            # Keep only the requested time range.
+            page = page[
+                (page.index >= start)
+                & (page.index < end)
+            ]
 
-        if next_cursor <= cursor_ms:
+            if page.empty:
 
-            raise DataValidationError(
-                f"{symbol}: pagination cursor failed to advance."
+                raise DataValidationError(
+                    f"{symbol}: page contains no candles "
+                    f"inside the requested range. "
+                    f"Page={page_number}"
+                )
+
+            page = page.sort_index()
+
+            oldest_ms = int(
+                page.index.min().timestamp() * 1000
             )
 
-        cursor_ms = next_cursor
+            newest_ms = int(
+                page.index.max().timestamp() * 1000
+            )
 
-        if cursor_ms > end_ms:
-            break
+            # Ensure that each page moves backward.
+            if previous_oldest_ms is not None:
 
-        time.sleep(
-            REQUEST_DELAY_SECONDS
-        )
+                if oldest_ms >= previous_oldest_ms:
 
-    session.close()
+                    raise DataValidationError(
+                        f"{symbol}: backward pagination "
+                        f"did not advance. "
+                        f"Previous oldest={previous_oldest_ms}, "
+                        f"current oldest={oldest_ms}, "
+                        f"page={page_number}"
+                    )
+
+            all_pages.append(page)
+
+            total_downloaded += len(page)
+
+            previous_oldest_ms = oldest_ms
+
+            print(
+                f"[DOWNLOAD] {symbol} | "
+                f"page={page_number} | "
+                f"candles={len(page)} | "
+                f"total={total_downloaded} | "
+                f"oldest={page.index.min()} | "
+                f"newest={page.index.max()}"
+            )
+
+            # We have reached the beginning.
+            if oldest_ms <= start_ms:
+                break
+
+            # Move the next request backward.
+            # Adding 1 ms allows the boundary candle
+            # to be included regardless of whether
+            # XT treats endTime as inclusive or exclusive.
+            next_cursor_end_ms = oldest_ms + 1
+
+            if next_cursor_end_ms >= cursor_end_ms:
+
+                raise DataValidationError(
+                    f"{symbol}: pagination cursor "
+                    f"failed to move backward."
+                )
+
+            cursor_end_ms = next_cursor_end_ms
+
+            time.sleep(
+                REQUEST_DELAY_SECONDS
+            )
+
+    finally:
+
+        session.close()
 
     if not all_pages:
+
         raise DataValidationError(
-            f"{symbol}: no data downloaded."
+            f"{symbol}: no historical data downloaded."
         )
 
+    # Combine every downloaded page.
     df = pd.concat(
         all_pages
     )
 
-    df = df[~df.index.duplicated(keep="last")]
+    # Remove overlapping boundary candles.
+    df = df[
+        ~df.index.duplicated(keep="last")
+    ]
 
     df = df.sort_index()
 
@@ -317,18 +386,34 @@ def download_ohlcv(
         & (df.index < end)
     ]
 
-    # This is the final and mandatory full-range check.
-    validate_ohlcv(
+    # Mandatory full-period validation.
+    quality = validate_ohlcv(
         df,
         symbol,
         start,
         end,
     )
 
+    print(
+        f"[VALIDATION PASS] {symbol} | "
+        f"expected={quality['expected_candles']} | "
+        f"actual={quality['actual_candles']} | "
+        f"missing={quality['missing_candles']}"
+    )
+
     return df
 
 
-def cache_path(symbol, start_time, end_time):
+# =========================================================
+# CACHE
+# =========================================================
+
+def cache_path(
+    symbol,
+    start_time,
+    end_time,
+):
+
     start_ms = to_milliseconds(start_time)
     end_ms = to_milliseconds(end_time)
 
@@ -342,11 +427,16 @@ def cache_path(symbol, start_time, end_time):
     )
 
 
+# =========================================================
+# FETCH DATA
+# =========================================================
+
 def fetch_ohlcv(
     symbol,
     start_time,
     end_time,
 ):
+
     os.makedirs(
         CACHE_DIR,
         exist_ok=True,
@@ -358,6 +448,7 @@ def fetch_ohlcv(
         end_time,
     )
 
+    # Try existing cache first.
     if os.path.exists(path):
 
         print(
@@ -379,7 +470,7 @@ def fetch_ohlcv(
 
             df = df.sort_index()
 
-            validate_ohlcv(
+            quality = validate_ohlcv(
                 df,
                 symbol,
                 start_time,
@@ -387,8 +478,8 @@ def fetch_ohlcv(
             )
 
             print(
-                f"[CACHE] Valid cache: "
-                f"{len(df)} candles"
+                f"[CACHE PASS] {symbol} | "
+                f"{quality['actual_candles']} candles"
             )
 
             return df
@@ -401,6 +492,7 @@ def fetch_ohlcv(
 
             os.remove(path)
 
+    # Download fresh historical data.
     print(
         f"[DOWNLOAD START] {symbol}"
     )
@@ -411,13 +503,14 @@ def fetch_ohlcv(
         end_time,
     )
 
-    # Save only after successful full validation.
+    # Save only fully validated data.
     df.to_csv(path)
 
     print(
         f"[DOWNLOAD COMPLETE] {symbol} | "
-        f"{len(df)} candles | "
-        f"{df.index.min()} -> {df.index.max()}"
+        f"candles={len(df)} | "
+        f"from={df.index.min()} | "
+        f"to={df.index.max()}"
     )
 
     return df
