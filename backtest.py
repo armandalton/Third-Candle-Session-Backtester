@@ -318,16 +318,18 @@ def main():
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # Exclude the newest minute because XT may publish
-    # the latest closed candle with a short delay.
-    end_time = (
-        pd.Timestamp.now(tz="UTC").floor("min")
-        - pd.Timedelta(minutes=1)
-    )
+    # XT data has shown a delay of approximately two minutes.
+# Exclude the two newest minutes from the requested range.
 
-    start_time = (
-        end_time - timedelta(days=DAYS_BACK)
-    ).floor("min")
+end_time = (
+    pd.Timestamp.now(tz="UTC").floor("min")
+    - pd.Timedelta(minutes=2)
+)
+
+start_time = (
+    end_time - timedelta(days=DAYS_BACK)
+).floor("min")
+    
 
     print("=" * 70)
     print("THIRD CANDLE SESSION BACKTESTER")
