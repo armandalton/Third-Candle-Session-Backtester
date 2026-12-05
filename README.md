@@ -3,32 +3,36 @@
 A Python backtesting system for a third-candle session strategy
 using XT USDT-M Futures public market data.
 
-## Features
+## Supported Symbols
 
-- Tokyo, London and New York sessions
-- Automatic daylight saving time handling
-- 1m, 5m, 15m, 30m, 1h and 4h timeframes
-- BTC, ETH, SOL, BNB, XRP and ADA
-- 90-day historical backtest
-- Risk-based position sizing
-- Compounding account equity
-- Taker fees and slippage
-- Conservative same-candle SL/TP handling
-- CSV and TXT reports
+- BTC_USDT
+- ETH_USDT
+- SOL_USDT
+- BNB_USDT
+- XRP_USDT
+- ADA_USDT
 
-## Strategy Rules
+## Supported Timeframes
 
-1. Identify the official local opening time of each session.
-2. Build candles from 1-minute exchange data.
-3. Wait for the third session candle to close.
-4. Green third candle = LONG.
-5. Red third candle = SHORT.
-6. If candle 3 is a doji and candle 2 is not a doji,
-   use candle 2 direction.
-7. If candles 2 and 3 are both dojis,
-   wait for candle 4.
-8. If candle 4 is also a doji, skip the trade.
-9. Enter at the next available 1-minute candle open.
+- 1m
+- 5m
+- 15m
+- 30m
+- 1h
+- 4h
+
+All strategy candles are built from validated 1-minute data.
+
+## Backtest Period
+
+Default: 90 days.
+
+The system requires complete 1-minute historical data.
+
+If any expected candle is missing, duplicated, invalid,
+or outside the requested range, the backtest stops.
+
+Incomplete datasets are never silently accepted.
 
 ## Session Times
 
@@ -36,7 +40,21 @@ using XT USDT-M Futures public market data.
 - London: 08:00 Europe/London
 - New York: 09:30 America/New_York
 
-Timezones automatically handle daylight saving changes.
+Timezone rules automatically handle daylight saving time.
+
+## Strategy
+
+1. Identify each session opening.
+2. Build session candles from 1-minute data.
+3. Wait for the third session candle to close.
+4. Green candle 3 = LONG.
+5. Red candle 3 = SHORT.
+6. If candle 3 is a doji and candle 2 is not,
+   use candle 2 direction.
+7. If candles 2 and 3 are both dojis,
+   wait for candle 4.
+8. If candle 4 is also a doji, skip the trade.
+9. Enter at the next available 1-minute candle open.
 
 ## Risk Settings
 
@@ -51,32 +69,54 @@ Timezones automatically handle daylight saving changes.
 
 ## Position Sizing
 
-Position quantity is calculated from the account risk budget.
+Position size is calculated from the account risk budget.
 
 The calculation includes:
-- Expected stop-loss price movement
+- Expected stop-loss movement
 - Entry taker fee
 - Exit taker fee
 - Expected stop exit slippage
 
 Leverage is used to calculate required margin.
-It does not multiply trading profit or loss.
+It does not multiply trading PnL.
 
-## Important Limitations
+## Data Validation
 
-- Each symbol/timeframe combination starts with a separate $200 account.
-- Results are not a combined six-coin portfolio.
+Before the strategy runs, the system checks:
+
+- Expected candle count
+- First and last timestamps
+- Missing minutes
+- Duplicate timestamps
+- Unexpected timestamps
+- Missing values
+- Invalid OHLC prices
+- Negative volume
+
+All six symbols must pass validation before simulation starts.
+
+## Independent Accounts
+
+Each symbol/timeframe combination starts with a separate
+$200 account.
+
+Results are not a combined six-coin portfolio.
+
+## Limitations
+
 - Funding payments are not included.
-- Slippage is modeled as a fixed percentage.
-- Gaps through stop-loss can cause losses above planned risk.
-- Backtest results depend on historical data quality.
-- The doji threshold is configurable in config.py.
+- Liquidation and maintenance-margin rules are not modeled.
+- Exchange minimum order sizes and quantity precision
+  are not modeled.
+- Slippage is a fixed assumption.
+- Gaps through stop-loss can exceed planned risk.
+- Historical backtests cannot guarantee future performance.
 
 ## Output Files
 
-The output directory contains:
-
 - trades.csv
+- signals.csv
+- data_quality.csv
 - summary.csv
 - session_analysis.csv
 - equity_curve.csv
@@ -93,14 +133,14 @@ Run:
 
     python backtest.py
 
-## Run on GitHub Actions
+## GitHub Actions
 
 1. Open the repository.
 2. Select Actions.
 3. Select Third Candle Backtest.
 4. Click Run workflow.
 5. Wait for completion.
-6. Download the artifact named:
+6. Download the artifact:
 
    third-candle-backtest-results
 
