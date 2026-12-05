@@ -181,8 +181,10 @@ def download_ohlcv(
 
     start_ms = to_milliseconds(start)
 
-    # end_time is exclusive.
-    end_ms = to_milliseconds(end) - 1
+    # XT endTime is treated as an exclusive boundary.
+    # Do NOT subtract 1 millisecond here.
+    # Doing so can exclude the last expected 1m candle.
+    end_ms = to_milliseconds(end)
 
     session = create_session()
 
@@ -195,7 +197,7 @@ def download_ohlcv(
 
     try:
 
-        while cursor_end_ms >= start_ms:
+        while cursor_end_ms > start_ms:
 
             page_number += 1
 
@@ -274,7 +276,9 @@ def download_ohlcv(
             if oldest_ms <= start_ms:
                 break
 
-            # Request the page immediately before this one.
+            # Move backward from the oldest candle.
+            # The +1ms boundary is retained to avoid
+            # losing candles if XT uses millisecond precision.
             next_cursor_end_ms = oldest_ms + 1
 
             if next_cursor_end_ms >= cursor_end_ms:
