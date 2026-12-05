@@ -1,28 +1,37 @@
 
-import os
 import time
 import zipfile
 import requests
 import pandas as pd
 import numpy as np
 
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 # ============================================================
-# CONFIG
+# CONFIGURATION
 # ============================================================
 
 SYMBOLS = [
-    "btc_usdt", "eth_usdt", "sol_usdt",
-    "bnb_usdt", "xrp_usdt", "ada_usdt"
+    "btc_usdt",
+    "eth_usdt",
+    "sol_usdt",
+    "bnb_usdt",
+    "xrp_usdt",
+    "ada_usdt"
 ]
 
-BASE_URL = "https://fapi.xt.com"
-KLINE_URL = BASE_URL + "/future/market/v1/public/q/kline"
+KLINE_URL = "https://fapi.xt.com/future/market/v1/public/q/kline"
 
 DAYS = 90
+
+# Fixed period to match the previous third-candle test.
+END_TIME = pd.Timestamp(
+    "2026-12-05 12:02:00",
+    tz="UTC"
+)
+
+START_TIME = END_TIME - pd.Timedelta(days=DAYS)
+
 EXPECTED_CANDLES = DAYS * 24 * 60
 
 INITIAL_CAPITAL = 200.0
@@ -30,6 +39,7 @@ RISK_PERCENT = 0.035
 LEVERAGE = 10.0
 
 STOP_PERCENT = 0.0101
+
 TARGETS = {
     "2R": 0.0202,
     "3R": 0.0303
@@ -62,11 +72,13 @@ DATA_DIR = OUTPUT_DIR / "data"
 OUTPUT_DIR.mkdir(exist_ok=True)
 DATA_DIR.mkdir(exist_ok=True)
 
+
 # ============================================================
-# DATA DOWNLOAD
+# XT DATA DOWNLOAD
 # ============================================================
 
 def request_klines(symbol, start_ms, end_ms, limit=1500):
+
     params = {
         "symbol": symbol,
         "interval": "1m",
@@ -80,13 +92,14 @@ def request_klines(symbol, start_ms, end_ms, limit=1500):
         params=params,
         timeout=30
     )
+
     response.raise_for_status()
 
     payload = response.json()
 
     if payload.get("returnCode") not in (0, "0", None):
         raise RuntimeError(
-            f"{symbol}: XT API error: {payload}"
+            f"{symbol}: API error: {payload}"
         )
 
     rows = payload.get("result")
@@ -99,17 +112,19 @@ def request_klines(symbol, start_ms, end_ms, limit=1500):
     return rows
 
 
-def download_symbol(symbol, start_time, end_time):
+def download_symbol(symbol):
+
     print(f"\nDownloading {symbol.upper()}")
 
-    start_ms = int(start_time.timestamp() * 1000)
-    end_ms = int(end_time.timestamp() * 1000)
+    start_ms = int(START_TIME.timestamp() * 1000)
+    end_ms = int(END_TIME.timestamp() * 1000)
 
     cursor = end_ms
     all_rows = []
     page_count = 0
 
     while cursor > start_ms:
+
         page_count += 1
 
         rows = request_klines(
@@ -125,20 +140,21 @@ def download_symbol(symbol, start_time, end_time):
         all_rows.extend(rows)
 
         timestamps = [
-            int(row["t"]) for row in rows
+            int(row["t"])
+            for row in rows
             if row.get("t") is not None
         ]
 
         if not timestamps:
             raise RuntimeError(
-                f"{symbol}: response has no timestamps"
+                f"{symbol}: missing timestamps"
             )
 
         oldest = min(timestamps)
 
         if oldest >= cursor:
             raise RuntimeError(
-                f"{symbol}: pagination did not move backward"
+                f"{symbol}: pagination failed"
             )
 
         cursor = oldest - 1
@@ -152,7 +168,7 @@ def download_symbol(symbol, start_time, end_time):
 
         if page_count > 200:
             raise RuntimeError(
-                f"{symbol}: pagination safety limit reached"
+                f"{symbol}: pagination limit reached"
             )
 
     df = pd.DataFrame(all_rows)
@@ -162,7 +178,7 @@ def download_symbol(symbol, start_time, end_time):
     for col in required:
         if col not in df.columns:
             raise RuntimeError(
-                f"{symbol}: missing API column {col}"
+                f"{symbol}: missing column {col}"
             )
 
     df = df[required].copy()
@@ -188,70 +204,85 @@ def download_symbol(symbol, start_time, end_time):
     })
 
     df = df[
-        ["timestamp", "open", "high", "low", "close", "volume"]
+        [
+            "timestamp",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume"
+        ]
     ]
 
     df = df.sort_values("timestamp")
     df = df.drop_duplicates("timestamp")
     df = df.set_index("timestamp")
 
-    # Keep only the requested closed-candle range.
     df = df[
-        (df.index >= start_time) &
-        (df.index < end_time)
+        (df.index >= START_TIME) &
+        (df.index < END_TIME)
     ]
 
-    validate_data(symbol, df, start_time, end_time)
+    validate_data(symbol, df)
 
     return df
 
 
 # ============================================================
-# STRICT DATA VALIDATION
+# DATA VALIDATION
 # ============================================================
 
-def validate_data(symbol, df, start_time, end_time):
+def validate_data(symbol, df):
+
     expected_index = pd.date_range(
-        start=start_time,
+        start=START_TIME,
         periods=EXPECTED_CANDLES,
         freq="1min",
         tz="UTC"
     )
 
     if len(df) != EXPECTED_CANDLES:
+
         raise RuntimeError(
-            f"{symbol}: expected {EXPECTED_CANDLES} candles, "
-            f"received {len(df)}. Backtest stopped."
+            f"{symbol}: expected {EXPECTED_CANDLES}, "
+            f"received {len(df)} candles"
         )
 
     missing = expected_index.difference(df.index)
     unexpected = df.index.difference(expected_index)
 
     if len(missing) or len(unexpected):
+
         raise RuntimeError(
-            f"{symbol}: timestamp validation failed. "
+            f"{symbol}: timestamp error. "
             f"Missing={len(missing)}, "
             f"Unexpected={len(unexpected)}"
         )
 
     if df.isna().any().any():
         raise RuntimeError(
-            f"{symbol}: NaN values detected"
+            f"{symbol}: NaN values"
         )
 
-    if not np.isfinite(
-        df[["open", "high", "low", "close", "volume"]].values
-    ).all():
+    values = df[
+        ["open", "high", "low", "close", "volume"]
+    ].values
+
+    if not np.isfinite(values).all():
         raise RuntimeError(
-            f"{symbol}: non-finite numeric values"
+            f"{symbol}: invalid numeric values"
         )
 
-    if (df[["open", "high", "low", "close"]] <= 0).any().any():
+    prices = df[
+        ["open", "high", "low", "close"]
+    ]
+
+    if (prices <= 0).any().any():
         raise RuntimeError(
-            f"{symbol}: zero or negative prices"
+            f"{symbol}: non-positive price"
         )
 
-    invalid_ohlc = (
+    invalid = (
         (df["high"] < df["low"]) |
         (df["high"] < df["open"]) |
         (df["high"] < df["close"]) |
@@ -259,41 +290,39 @@ def validate_data(symbol, df, start_time, end_time):
         (df["low"] > df["close"])
     )
 
-    if invalid_ohlc.any():
+    if invalid.any():
         raise RuntimeError(
-            f"{symbol}: invalid OHLC candles"
+            f"{symbol}: invalid OHLC"
         )
 
     print(
         f"VALIDATION PASS: {symbol.upper()} "
-        f"{len(df)} one-minute candles"
+        f"{len(df)} candles"
     )
 
 
 # ============================================================
-# FIRST SESSION CANDLE SIGNALS
+# FIRST 5-MINUTE SESSION CANDLE SIGNALS
 # ============================================================
 
 def build_signals(symbol, df):
+
     signals = []
 
     for session_name, cfg in SESSIONS.items():
-        local_df = df.copy()
 
-        local_df["local_time"] = (
-            local_df.index.tz_convert(cfg["timezone"])
+        local_time = df.index.tz_convert(
+            cfg["timezone"]
         )
 
-        # The first five-minute candle begins exactly
-        # at the session start.
-        candidates = local_df[
-            (local_df["local_time"].dt.hour == cfg["hour"]) &
-            (local_df["local_time"].dt.minute == cfg["minute"])
+        candidates = df[
+            (local_time.hour == cfg["hour"]) &
+            (local_time.minute == cfg["minute"])
         ]
 
         for timestamp, first_minute in candidates.iterrows():
-            # Exclude Sunday based on UTC weekday,
-            # consistent with the previous test.
+
+            # Exclude Sunday using UTC weekday.
             if timestamp.weekday() == 6:
                 continue
 
@@ -312,7 +341,7 @@ def build_signals(symbol, df):
             candle_open = float(five.iloc[0]["open"])
             candle_close = float(five.iloc[-1]["close"])
 
-            # Red first 5-minute candle only.
+            # Only red first 5-minute candles.
             if candle_close >= candle_open:
                 continue
 
@@ -321,7 +350,9 @@ def build_signals(symbol, df):
             if entry_time not in df.index:
                 continue
 
-            entry_price = float(df.loc[entry_time, "open"])
+            entry_price = float(
+                df.loc[entry_time, "open"]
+            )
 
             signals.append({
                 "symbol": symbol.upper(),
@@ -334,16 +365,25 @@ def build_signals(symbol, df):
                 "direction": "SHORT"
             })
 
-    signals.sort(key=lambda x: x["entry_time"])
+    signals.sort(
+        key=lambda x: x["entry_time"]
+    )
 
     return signals
 
 
 # ============================================================
-# TRADE SIMULATION
+# BACKTEST ENGINE
 # ============================================================
 
-def simulate_strategy(symbol, df, signals, rr_name, target_percent):
+def simulate_strategy(
+    symbol,
+    df,
+    signals,
+    rr_name,
+    target_percent
+):
+
     equity = INITIAL_CAPITAL
     peak_equity = equity
     max_drawdown = 0.0
@@ -352,31 +392,41 @@ def simulate_strategy(symbol, df, signals, rr_name, target_percent):
     next_available_time = None
 
     for signal in signals:
+
         entry_time = signal["entry_time"]
 
-        # One position at a time per symbol/account.
+        # One open position per symbol/account.
         if next_available_time is not None:
+
             if entry_time <= next_available_time:
                 continue
 
-        if entry_time not in df.index:
-            continue
+        raw_entry = float(
+            df.loc[entry_time, "open"]
+        )
 
-        raw_entry = float(df.loc[entry_time, "open"])
+        # SHORT entry slippage.
+        entry = raw_entry * (
+            1 - SLIPPAGE_RATE
+        )
 
-        # Short entry slippage: lower received sell price.
-        entry = raw_entry * (1 - SLIPPAGE_RATE)
+        stop_price = raw_entry * (
+            1 + STOP_PERCENT
+        )
 
-        stop_price = raw_entry * (1 + STOP_PERCENT)
-        target_price = raw_entry * (1 - target_percent)
+        target_price = raw_entry * (
+            1 - target_percent
+        )
 
         risk_cash = equity * RISK_PERCENT
 
-        # Position quantity based on stop distance.
-        quantity = risk_cash / (raw_entry * STOP_PERCENT)
+        quantity = risk_cash / (
+            raw_entry * STOP_PERCENT
+        )
 
-        # Respect leverage cap.
+        # Leverage limit.
         max_notional = equity * LEVERAGE
+
         quantity = min(
             quantity,
             max_notional / raw_entry
@@ -392,63 +442,82 @@ def simulate_strategy(symbol, df, signals, rr_name, target_percent):
         exit_price_raw = None
         exit_reason = None
 
-        future = df.loc[df.index >= entry_time]
+        future = df.loc[
+            df.index >= entry_time
+        ]
 
         for candle_time, candle in future.iterrows():
+
             high = float(candle["high"])
             low = float(candle["low"])
 
             hit_stop = high >= stop_price
             hit_target = low <= target_price
 
+            # Conservative assumption.
             if hit_stop and hit_target:
-                # Conservative assumption: stop first.
+
                 exit_time = candle_time
                 exit_price_raw = stop_price
                 exit_reason = "SL_BOTH_TOUCHED"
                 break
 
             if hit_stop:
+
                 exit_time = candle_time
                 exit_price_raw = stop_price
                 exit_reason = "SL"
                 break
 
             if hit_target:
+
                 exit_time = candle_time
                 exit_price_raw = target_price
                 exit_reason = "TP"
                 break
 
         if exit_time is None:
-            # No forced close at the end of the dataset.
-            # This should not normally happen with a 90-day
-            # range, but record it explicitly.
+
             exit_time = df.index[-1]
-            exit_price_raw = float(df.iloc[-1]["close"])
+
+            exit_price_raw = float(
+                df.iloc[-1]["close"]
+            )
+
             exit_reason = "OPEN_AT_END"
 
-        # Short exit slippage: buy back at a worse price.
-        exit_price = exit_price_raw * (1 + SLIPPAGE_RATE)
+        # SHORT exit slippage.
+        exit_price = exit_price_raw * (
+            1 + SLIPPAGE_RATE
+        )
 
         exit_notional = quantity * exit_price
         exit_fee = exit_notional * FEE_RATE
 
-        gross_pnl = quantity * (entry - exit_price)
+        gross_pnl = quantity * (
+            entry - exit_price
+        )
+
         fees = entry_fee + exit_fee
         net_pnl = gross_pnl - fees
 
         equity_before = equity
         equity += net_pnl
 
-        peak_equity = max(peak_equity, equity)
+        peak_equity = max(
+            peak_equity,
+            equity
+        )
 
         drawdown = (
             (peak_equity - equity) / peak_equity
             if peak_equity > 0 else 0
         )
 
-        max_drawdown = max(max_drawdown, drawdown)
+        max_drawdown = max(
+            max_drawdown,
+            drawdown
+        )
 
         trades.append({
             "symbol": symbol.upper(),
@@ -481,38 +550,58 @@ def simulate_strategy(symbol, df, signals, rr_name, target_percent):
 
 
 # ============================================================
-# METRICS
+# STATISTICS
 # ============================================================
 
-def summarize(trades, symbol, rr_name, final_equity, max_dd):
+def summarize(
+    trades,
+    symbol,
+    rr_name,
+    final_equity,
+    max_dd
+):
+
     df = pd.DataFrame(trades)
 
     if df.empty:
+
         return {
             "symbol": symbol.upper(),
             "rr": rr_name,
             "trades": 0,
+            "closed_trades": 0,
             "wins": 0,
             "losses": 0,
             "win_rate": 0,
             "net_pnl": 0,
             "profit_factor": 0,
-            "max_drawdown": max_dd,
+            "max_drawdown": max_dd * 100,
             "initial_equity": INITIAL_CAPITAL,
             "final_equity": final_equity
         }
 
-    closed = df[df["exit_reason"] != "OPEN_AT_END"]
+    closed = df[
+        df["exit_reason"] != "OPEN_AT_END"
+    ]
 
-    wins = int((closed["net_pnl"] > 0).sum())
-    losses = int((closed["net_pnl"] <= 0).sum())
+    wins = int(
+        (closed["net_pnl"] > 0).sum()
+    )
+
+    losses = int(
+        (closed["net_pnl"] <= 0).sum()
+    )
 
     gross_profit = closed.loc[
-        closed["net_pnl"] > 0, "net_pnl"
+        closed["net_pnl"] > 0,
+        "net_pnl"
     ].sum()
 
     gross_loss = abs(
-        closed.loc[closed["net_pnl"] < 0, "net_pnl"].sum()
+        closed.loc[
+            closed["net_pnl"] < 0,
+            "net_pnl"
+        ].sum()
     )
 
     pf = (
@@ -534,18 +623,33 @@ def summarize(trades, symbol, rr_name, final_equity, max_dd):
         "losses": losses,
         "win_rate": round(win_rate, 2),
         "net_pnl": round(df["net_pnl"].sum(), 2),
-        "profit_factor": round(pf, 3) if np.isfinite(pf) else "INF",
-        "max_drawdown": round(max_dd * 100, 2),
+        "profit_factor": (
+            round(pf, 3)
+            if np.isfinite(pf)
+            else "INF"
+        ),
+        "max_drawdown": round(
+            max_dd * 100,
+            2
+        ),
         "initial_equity": INITIAL_CAPITAL,
-        "final_equity": round(final_equity, 2)
+        "final_equity": round(
+            final_equity,
+            2
+        )
     }
 
 
 # ============================================================
-# REPORTS
+# SAVE OUTPUT FILES
 # ============================================================
 
-def save_reports(all_trades, all_summaries, all_signals):
+def save_reports(
+    all_trades,
+    all_summaries,
+    all_signals
+):
+
     trades_df = pd.DataFrame(all_trades)
     summary_df = pd.DataFrame(all_summaries)
     signals_df = pd.DataFrame(all_signals)
@@ -565,23 +669,35 @@ def save_reports(all_trades, all_summaries, all_signals):
         index=False
     )
 
-    # Aggregate 2R / 3R comparison.
     comparison = []
 
     for rr in TARGETS:
-        part = summary_df[summary_df["rr"] == rr]
+
+        part = summary_df[
+            summary_df["rr"] == rr
+        ]
 
         comparison.append({
             "rr": rr,
-            "total_trades": int(part["trades"].sum()),
-            "total_wins": int(part["wins"].sum()),
-            "total_losses": int(part["losses"].sum()),
-            "total_net_pnl": round(part["net_pnl"].sum(), 2),
+            "total_trades": int(
+                part["trades"].sum()
+            ),
+            "total_wins": int(
+                part["wins"].sum()
+            ),
+            "total_losses": int(
+                part["losses"].sum()
+            ),
+            "total_net_pnl": round(
+                part["net_pnl"].sum(),
+                2
+            ),
             "combined_initial_capital": (
                 INITIAL_CAPITAL * len(SYMBOLS)
             ),
             "combined_final_equity": round(
-                part["final_equity"].sum(), 2
+                part["final_equity"].sum(),
+                2
             ),
             "worst_symbol_max_drawdown": part[
                 "max_drawdown"
@@ -595,10 +711,16 @@ def save_reports(all_trades, all_summaries, all_signals):
         index=False
     )
 
-    # Monthly results.
     if not trades_df.empty:
+
         trades_df["entry_time"] = pd.to_datetime(
-            trades_df["entry_time"], utc=True
+            trades_df["entry_time"],
+            utc=True
+        )
+
+        trades_df["exit_time"] = pd.to_datetime(
+            trades_df["exit_time"],
+            utc=True
         )
 
         trades_df["month"] = (
@@ -607,7 +729,14 @@ def save_reports(all_trades, all_summaries, all_signals):
 
         monthly = trades_df.groupby(
             ["rr", "month"]
-        )["net_pnl"].sum().reset_index()
+        ).agg(
+            trades=("net_pnl", "count"),
+            net_pnl=("net_pnl", "sum"),
+            win_rate=(
+                "net_pnl",
+                lambda x: (x > 0).mean() * 100
+            )
+        ).reset_index()
 
         monthly.to_csv(
             OUTPUT_DIR / "monthly_performance.csv",
@@ -619,7 +748,10 @@ def save_reports(all_trades, all_summaries, all_signals):
         ).agg(
             trades=("net_pnl", "count"),
             net_pnl=("net_pnl", "sum"),
-            win_rate=("net_pnl", lambda x: (x > 0).mean() * 100)
+            win_rate=(
+                "net_pnl",
+                lambda x: (x > 0).mean() * 100
+            )
         ).reset_index()
 
         session.to_csv(
@@ -636,7 +768,10 @@ def save_reports(all_trades, all_summaries, all_signals):
         ).agg(
             trades=("net_pnl", "count"),
             net_pnl=("net_pnl", "sum"),
-            win_rate=("net_pnl", lambda x: (x > 0).mean() * 100)
+            win_rate=(
+                "net_pnl",
+                lambda x: (x > 0).mean() * 100
+            )
         ).reset_index()
 
         weekday.to_csv(
@@ -649,48 +784,110 @@ def save_reports(all_trades, all_summaries, all_signals):
         "w",
         encoding="utf-8"
     ) as f:
-        f.write("FIRST SESSION CANDLE SHORT BACKTEST\n")
+
+        f.write(
+            "FIRST SESSION CANDLE SHORT BACKTEST\n"
+        )
+
         f.write("=" * 60 + "\n\n")
 
-        f.write(f"Period: {DAYS} days\n")
-        f.write(f"Symbols: {', '.join(SYMBOLS)}\n")
-        f.write("Signal: First 5-minute session candle RED => SHORT\n")
-        f.write("Sunday: excluded (UTC)\n")
-        f.write(f"Stop: {STOP_PERCENT * 100:.3f}%\n")
-        f.write(f"Risk: {RISK_PERCENT * 100:.2f}% of equity\n")
-        f.write(f"Leverage cap: {LEVERAGE}x\n")
-        f.write(f"Fee each side: {FEE_RATE * 100:.3f}%\n")
-        f.write(f"Slippage each side: {SLIPPAGE_RATE * 100:.3f}%\n")
-        f.write("Same signals used for 2R and 3R.\n")
-        f.write("Each symbol has an independent $200 account.\n\n")
+        f.write(
+            f"Start UTC: {START_TIME}\n"
+        )
+
+        f.write(
+            f"End UTC: {END_TIME}\n"
+        )
+
+        f.write(
+            f"Period: {DAYS} days\n"
+        )
+
+        f.write(
+            f"Symbols: {', '.join(SYMBOLS)}\n"
+        )
+
+        f.write(
+            "Signal: First 5-minute candle RED => SHORT\n"
+        )
+
+        f.write(
+            "Sunday: excluded (UTC)\n"
+        )
+
+        f.write(
+            f"Stop: {STOP_PERCENT * 100:.3f}%\n"
+        )
+
+        f.write(
+            f"Risk: {RISK_PERCENT * 100:.2f}%\n"
+        )
+
+        f.write(
+            f"Leverage: {LEVERAGE}x\n"
+        )
+
+        f.write(
+            f"Fee each side: {FEE_RATE * 100:.3f}%\n"
+        )
+
+        f.write(
+            f"Slippage each side: {SLIPPAGE_RATE * 100:.3f}%\n"
+        )
+
+        f.write(
+            "Independent $200 account per symbol.\n"
+        )
+
+        f.write(
+            "Same signals used for 2R and 3R.\n\n"
+        )
 
         f.write("COMPARISON\n")
-        f.write(comparison_df.to_string(index=False))
+        f.write(
+            comparison_df.to_string(index=False)
+        )
+
         f.write("\n\nBY SYMBOL\n")
-        f.write(summary_df.to_string(index=False))
+
+        f.write(
+            summary_df.to_string(index=False)
+        )
 
         f.write(
             "\n\nLIMITATIONS:\n"
             "- Funding fees are not modeled.\n"
             "- Liquidation and maintenance margin are not modeled.\n"
-            "- Contract quantity precision/minimums are not modeled.\n"
-            "- Intraminute stop/target collision assumes SL first.\n"
-            "- Historical results do not guarantee future performance.\n"
+            "- Contract quantity precision is not modeled.\n"
+            "- Same-candle SL/TP collision assumes SL first.\n"
+            "- Historical results do not guarantee future results.\n"
         )
 
-    # ZIP output.
-    zip_path = Path("first-candle-short-results.zip")
+    zip_path = Path(
+        "first-candle-short-results.zip"
+    )
 
     with zipfile.ZipFile(
         zip_path,
         "w",
         zipfile.ZIP_DEFLATED
     ) as z:
-        for file in OUTPUT_DIR.rglob("*"):
-            if file.is_file():
-                z.write(file, file.relative_to(OUTPUT_DIR.parent))
 
-    print("\nZIP CREATED:", zip_path)
+        for file in OUTPUT_DIR.rglob("*"):
+
+            if file.is_file():
+
+                z.write(
+                    file,
+                    file.relative_to(
+                        OUTPUT_DIR.parent
+                    )
+                )
+
+    print(
+        "\nZIP CREATED:",
+        zip_path
+    )
 
 
 # ============================================================
@@ -698,45 +895,45 @@ def save_reports(all_trades, all_summaries, all_signals):
 # ============================================================
 
 def main():
+
     print("=" * 60)
-    print("FIRST SESSION CANDLE SHORT BACKTEST")
+    print("FIRST CANDLE SHORT BACKTEST")
     print("=" * 60)
 
-    # Exclude the currently forming minute.
-    end_time = pd.Timestamp.now(tz="UTC").floor("min")
+    print("Start UTC:", START_TIME)
+    print("End UTC:", END_TIME)
 
-    # Exactly 90 days / 129,600 one-minute candles.
-    start_time = end_time - pd.Timedelta(days=DAYS)
-
-    print("Start UTC:", start_time)
-    print("End UTC:  ", end_time)
-    print("Expected candles per symbol:", EXPECTED_CANDLES)
+    print(
+        "Expected candles per symbol:",
+        EXPECTED_CANDLES
+    )
 
     all_trades = []
     all_summaries = []
     all_signals = []
 
     for symbol in SYMBOLS:
-        df = download_symbol(
-            symbol,
-            start_time,
-            end_time
+
+        df = download_symbol(symbol)
+
+        df.to_csv(
+            DATA_DIR / f"{symbol}_1m.csv"
         )
 
-        df.to_csv(DATA_DIR / f"{symbol}_1m.csv")
+        signals = build_signals(
+            symbol,
+            df
+        )
 
-        signals = build_signals(symbol, df)
-
-        for signal in signals:
-            all_signals.append(signal)
+        all_signals.extend(signals)
 
         print(
             f"{symbol.upper()}: "
-            f"{len(signals)} first-candle SHORT signals"
+            f"{len(signals)} SHORT signals"
         )
 
-        # Both RR variants use exactly the same signal list.
         for rr_name, target_percent in TARGETS.items():
+
             trades, final_equity, max_dd = simulate_strategy(
                 symbol,
                 df,
@@ -759,7 +956,7 @@ def main():
 
             print(
                 f"{symbol.upper()} {rr_name}: "
-                f"trades={summary['trades']} | "
+                f"Trades={summary['trades']} | "
                 f"WR={summary['win_rate']}% | "
                 f"PnL=${summary['net_pnl']} | "
                 f"PF={summary['profit_factor']}"
