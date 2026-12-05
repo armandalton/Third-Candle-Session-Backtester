@@ -10,6 +10,7 @@ on:
       - "data.py"
       - "config.py"
       - "metrics.py"
+      - "validation.py"
       - "requirements.txt"
       - ".github/workflows/backtest.yml"
 
@@ -39,6 +40,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Compile Python files
+        run: |
+          python -m py_compile backtest.py
+          python -m py_compile config.py
+          python -m py_compile data.py
+          python -m py_compile strategy.py
+          python -m py_compile metrics.py
+          python -m py_compile validation.py
 
       - name: Run backtest
         run: python -u backtest.py
