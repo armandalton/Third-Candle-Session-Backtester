@@ -1,4 +1,3 @@
-
 import os
 import pandas as pd
 
@@ -25,13 +24,34 @@ from strategy import generate_signals
 from metrics import save_outputs
 
 
-def simulate_trade(
-    minute_data,
-    signal,
-    equity
-):
+def apply_entry_slippage(raw_price, direction):
+    if direction == "LONG":
+        return raw_price * (1 + SLIPPAGE_RATE)
+
+    return raw_price * (1 - SLIPPAGE_RATE)
+
+
+def apply_exit_slippage(raw_price, direction):
+    if direction == "LONG":
+        return raw_price * (1 - SLIPPAGE_RATE)
+
+    return raw_price * (1 + SLIPPAGE_RATE)
+
+
+def simulate_trade(minute_data, signal, equity):
+    """
+    Simulate one trade.
+
+    Position sizing aims to risk RISK_PER_TRADE
+    of current equity if the stop is filled at its
+    expected price, including fees and exit slippage.
+
+    Leverage affects required margin, not PnL.
+    """
 
     direction = signal["direction"]
+
+    sign = 1 if direction == "LONG" else -1
 
     entry_time = signal["entry_time"]
 
@@ -46,26 +66,24 @@ def simulate_trade(
 
     actual_entry_time = minute_data.index[entry_idx]
 
-    raw_entry = float(entry_bar["open"])
+    raw_entry = float(
+        entry_bar["open"]
+    )
 
-    # Entry slippage
-    if direction == "LONG":
-        entry_price = raw_entry * (1 + SLIPPAGE_RATE)
-        sign = 1
-    else:
-        entry_price = raw_entry * (1 - SLIPPAGE_RATE)
-        sign = -1
+    entry_price = apply_entry_slippage(
+        raw_entry,
+        direction,
+    )
 
-    stop_distance = STOP_LOSS_PCT
-
+    # Stop and target are based on actual entry fill.
     if direction == "LONG":
 
         stop_price = entry_price * (
-            1 - stop_distance
+            1 - STOP_LOSS_PCT
         )
 
         target_price = entry_price * (
-            1 + stop_distance * RISK_REWARD
+            1 + STOP_LOSS_PCT * RISK_REWARD
         )
 
         expected_stop_fill = (
@@ -75,22 +93,22 @@ def simulate_trade(
     else:
 
         stop_price = entry_price * (
-            1 + stop_distance
+            1 + STOP_LOSS_PCT
         )
 
         target_price = entry_price * (
-            1 - stop_distance * RISK_REWARD
+            1 - STOP_LOSS_PCT * RISK_REWARD
         )
 
         expected_stop_fill = (
             stop_price * (1 + SLIPPAGE_RATE)
         )
 
-    # Risk budget in account currency.
+    # Risk budget based on current equity.
     risk_budget = equity * RISK_PER_TRADE
 
-    # Calculate exact approximate per-unit
-    # loss at stop, including both fees.
+    # Expected loss per unit at stop:
+    # price loss + entry fee + exit fee.
     loss_per_unit = (
         sign * (entry_price - expected_stop_fill)
         + FEE_RATE * (
@@ -103,14 +121,15 @@ def simulate_trade(
 
     quantity = risk_budget / loss_per_unit
 
-    position_notional = quantity * entry_price
+    position_notional = (
+        quantity * entry_price
+    )
 
     required_margin = (
         position_notional / LEVERAGE
     )
 
-    # Never open a position requiring more
-    # margin than the available account equity.
+    # Reject positions that exceed account margin.
     if required_margin > equity:
         return None
 
@@ -118,6 +137,7 @@ def simulate_trade(
     exit_time = None
     exit_reason = None
 
+    # Scan forward from entry until SL or TP.
     for i in range(entry_idx, len(minute_data)):
 
         candle = minute_data.iloc[i]
@@ -128,11 +148,13 @@ def simulate_trade(
 
         if direction == "LONG":
 
+            # Gap below stop.
             if open_price <= stop_price:
 
                 exit_price = open_price
                 exit_reason = "SL"
 
+            # Price opens above target.
             elif open_price >= target_price:
 
                 exit_price = target_price
@@ -164,11 +186,13 @@ def simulate_trade(
 
         else:
 
+            # Gap above stop.
             if open_price >= stop_price:
 
                 exit_price = open_price
                 exit_reason = "SL"
 
+            # Price opens below target.
             elif open_price <= target_price:
 
                 exit_price = target_price
@@ -202,33 +226,35 @@ def simulate_trade(
 
             exit_time = minute_data.index[i]
 
-            # Adverse exit slippage.
-            if direction == "LONG":
-                exit_price *= (1 - SLIPPAGE_RATE)
-            else:
-                exit_price *= (1 + SLIPPAGE_RATE)
+            exit_price = apply_exit_slippage(
+                exit_price,
+                direction,
+            )
 
             break
 
+    # Trade did not hit SL or TP before data ended.
     if exit_price is None:
-
-        status = "OPEN"
 
         last_close = float(
             minute_data.iloc[-1]["close"]
         )
 
-        if direction == "LONG":
-            mark_price = last_close * (1 - SLIPPAGE_RATE)
-        else:
-            mark_price = last_close * (1 + SLIPPAGE_RATE)
-
-        unrealized_gross = (
-            sign * quantity * (mark_price - entry_price)
+        mark_price = apply_exit_slippage(
+            last_close,
+            direction,
         )
 
-        estimated_fees = FEE_RATE * quantity * (
-            entry_price + mark_price
+        unrealized_gross = (
+            sign
+            * quantity
+            * (mark_price - entry_price)
+        )
+
+        estimated_fees = (
+            FEE_RATE
+            * quantity
+            * (entry_price + mark_price)
         )
 
         unrealized_net = (
@@ -241,34 +267,48 @@ def simulate_trade(
             "timeframe": signal["timeframe"],
             "session": signal["session"],
             "direction": direction,
+
             "signal_candle": signal["signal_candle"],
             "signal_time": signal["signal_time"],
+
             "entry_time": actual_entry_time,
             "entry_price": entry_price,
+
             "stop_loss": stop_price,
             "take_profit": target_price,
+
             "exit_time": None,
             "exit_price": None,
             "exit_reason": None,
+
             "status": "OPEN",
+
             "equity_before": equity,
             "risk_budget": risk_budget,
+
             "quantity": quantity,
             "position_notional": position_notional,
             "margin_used": required_margin,
+
             "fees": None,
             "net_pnl_usdt": None,
             "net_pnl_pct": None,
             "net_r": None,
+
             "unrealized_pnl_usdt": unrealized_net,
+
             "unrealized_pnl_pct": (
                 unrealized_net / equity * 100
+                if equity > 0
+                else 0.0
             ),
         }
 
-    # Actual realized PnL.
+    # Calculate realized PnL.
     gross_pnl = (
-        sign * quantity * (exit_price - entry_price)
+        sign
+        * quantity
+        * (exit_price - entry_price)
     )
 
     entry_fee = (
@@ -279,17 +319,24 @@ def simulate_trade(
         quantity * exit_price * FEE_RATE
     )
 
-    total_fees = entry_fee + exit_fee
+    total_fees = (
+        entry_fee + exit_fee
+    )
 
-    net_pnl = gross_pnl - total_fees
+    net_pnl = (
+        gross_pnl - total_fees
+    )
 
     net_return_pct = (
-        net_pnl / equity
-    ) * 100
+        net_pnl / equity * 100
+        if equity > 0
+        else 0.0
+    )
 
     net_r = (
         net_pnl / risk_budget
-        if risk_budget > 0 else 0
+        if risk_budget > 0
+        else 0.0
     )
 
     status = (
@@ -302,34 +349,45 @@ def simulate_trade(
         "timeframe": signal["timeframe"],
         "session": signal["session"],
         "direction": direction,
+
         "signal_candle": signal["signal_candle"],
         "signal_time": signal["signal_time"],
+
         "entry_time": actual_entry_time,
         "entry_price": entry_price,
+
         "stop_loss": stop_price,
         "take_profit": target_price,
+
         "exit_time": exit_time,
         "exit_price": exit_price,
         "exit_reason": exit_reason,
+
         "status": status,
+
         "equity_before": equity,
         "risk_budget": risk_budget,
+
         "quantity": quantity,
         "position_notional": position_notional,
         "margin_used": required_margin,
+
         "fees": total_fees,
+
         "net_pnl_usdt": net_pnl,
         "net_pnl_pct": net_return_pct,
         "net_r": net_r,
+
         "unrealized_pnl_usdt": None,
         "unrealized_pnl_pct": None,
     }
 
 
-def simulate_signals(
-    minute_data,
-    signals
-):
+def simulate_signals(minute_data, signals):
+    """
+    Simulate signals for one symbol/timeframe.
+    Each combination starts with its own account.
+    """
 
     if signals.empty:
         return []
@@ -362,7 +420,7 @@ def simulate_signals(
         result = simulate_trade(
             minute_data,
             signal,
-            equity
+            equity,
         )
 
         if result is None:
@@ -372,13 +430,10 @@ def simulate_signals(
 
         if result["status"] == "OPEN":
 
-            # The position is still active.
-            # Do not open another trade.
-            last_exit_idx = len(minute_data) - 1
+            # An open trade blocks later entries
+            # in this symbol/timeframe test.
             break
 
-        # Compound account equity after each
-        # closed trade.
         equity += result["net_pnl_usdt"]
 
         last_exit_idx = minute_data.index.get_loc(
@@ -403,21 +458,24 @@ def main():
         end_time - timedelta(days=DAYS_BACK)
     )
 
-    print("=" * 60)
+    print("=" * 65)
     print("THIRD CANDLE SESSION BACKTESTER")
-    print("=" * 60)
+    print("=" * 65)
 
     print(f"Start: {start_time}")
     print(f"End: {end_time}")
-    print(f"Capital: ${INITIAL_CAPITAL}")
-    print(f"Risk per trade: {RISK_PER_TRADE * 100}%")
+    print(f"Capital per test: ${INITIAL_CAPITAL:.2f}")
+    print(f"Risk per trade: {RISK_PER_TRADE * 100:.2f}%")
     print(f"Leverage: {LEVERAGE}x")
-    print(f"Stop Loss: {STOP_LOSS_PCT * 100}%")
-    print(f"Take Profit: {STOP_LOSS_PCT * RISK_REWARD * 100}%")
-    print(f"Taker fee: {FEE_RATE * 100}% per side")
-    print(f"Slippage: {SLIPPAGE_RATE * 100}% per side")
+    print(f"Stop Loss: {STOP_LOSS_PCT * 100:.2f}%")
+    print(
+        f"Take Profit: "
+        f"{STOP_LOSS_PCT * RISK_REWARD * 100:.2f}%"
+    )
+    print(f"Taker fee: {FEE_RATE * 100:.3f}% per side")
+    print(f"Slippage: {SLIPPAGE_RATE * 100:.3f}% per side")
 
-    print("=" * 60)
+    print("=" * 65)
 
     all_trades = []
 
@@ -430,7 +488,7 @@ def main():
             minute_data = fetch_ohlcv(
                 symbol,
                 start_time,
-                end_time
+                end_time,
             )
 
         except Exception as exc:
@@ -440,6 +498,15 @@ def main():
             )
 
             continue
+
+        if minute_data.empty:
+            print(f"No data for {symbol}")
+            continue
+
+        print(
+            f"Loaded {len(minute_data)} "
+            f"one-minute candles."
+        )
 
         for timeframe in TIMEFRAMES:
 
@@ -454,7 +521,7 @@ def main():
                     symbol,
                     timeframe,
                     start_time,
-                    end_time
+                    end_time,
                 )
 
                 if signals.empty:
@@ -464,7 +531,7 @@ def main():
 
                 trades = simulate_signals(
                     minute_data,
-                    signals
+                    signals,
                 )
 
                 all_trades.extend(trades)
@@ -477,7 +544,7 @@ def main():
             except Exception as exc:
 
                 print(
-                    f"STRATEGY ERROR: "
+                    f"BACKTEST ERROR: "
                     f"{symbol} {timeframe} | {exc}"
                 )
 
@@ -490,14 +557,24 @@ def main():
     if not trades_df.empty:
 
         trades_df = trades_df.sort_values(
-            ["symbol", "timeframe", "entry_time"]
+            [
+                "symbol",
+                "timeframe",
+                "entry_time",
+            ]
         )
 
-    save_outputs(trades_df)
+    save_outputs(
+        trades_df
+    )
 
     print("\nBACKTEST FINISHED")
-    print(f"Total executed trades: {len(trades_df)}")
-    print(f"Results directory: {OUTPUT_DIR}")
+    print(
+        f"Total executed trades: {len(trades_df)}"
+    )
+    print(
+        f"Results directory: {OUTPUT_DIR}"
+    )
 
 
 if __name__ == "__main__":
