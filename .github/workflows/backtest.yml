@@ -1,10 +1,12 @@
-name: Third Candle Backtest
+
+name: Third Candle RR Comparison
 
 on:
   workflow_dispatch:
 
   push:
     paths:
+      - "compare_rr.py"
       - "backtest.py"
       - "strategy.py"
       - "data.py"
@@ -18,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: third-candle-backtest
+  group: third-candle-rr-comparison
   cancel-in-progress: false
 
 jobs:
@@ -44,20 +46,21 @@ jobs:
       - name: Compile Python files
         run: |
           python -m py_compile backtest.py
+          python -m py_compile compare_rr.py
           python -m py_compile config.py
           python -m py_compile data.py
           python -m py_compile strategy.py
           python -m py_compile metrics.py
           python -m py_compile validation.py
 
-      - name: Run backtest
-        run: python -u backtest.py
+      - name: Run 2R vs 3R comparison
+        run: python -u compare_rr.py
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: third-candle-backtest-results
+          name: third-candle-2R-vs-3R-results
           path: output/
           if-no-files-found: warn
           retention-days: 30
