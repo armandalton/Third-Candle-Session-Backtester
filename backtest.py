@@ -318,12 +318,12 @@ def main():
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # XT data has shown a delay of approximately two minutes.
-    # Exclude the two newest minutes from the requested range.
+    # XT data may lag behind the current UTC time.
+    # Exclude the three newest minutes from the requested range.
 
     end_time = (
         pd.Timestamp.now(tz="UTC").floor("min")
-        - pd.Timedelta(minutes=2)
+        - pd.Timedelta(minutes=3)
     )
 
     start_time = (
