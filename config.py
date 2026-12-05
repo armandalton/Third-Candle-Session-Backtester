@@ -1,14 +1,13 @@
-
-# =========================
+# ==========================================
 # EXCHANGE
-# =========================
+# ==========================================
 
 BASE_URL = "https://fapi.xt.com"
 KLINE_ENDPOINT = "/future/market/v1/public/q/kline"
 
-# =========================
+# ==========================================
 # SYMBOLS
-# =========================
+# ==========================================
 
 SYMBOLS = [
     "btc_usdt",
@@ -19,9 +18,10 @@ SYMBOLS = [
     "ada_usdt",
 ]
 
-# =========================
+# ==========================================
 # TIMEFRAMES
-# =========================
+# All strategy candles are built from 1m data.
+# ==========================================
 
 TIMEFRAMES = {
     "1m": 1,
@@ -32,15 +32,18 @@ TIMEFRAMES = {
     "4h": 240,
 }
 
-# =========================
-# BACKTEST
-# =========================
+# ==========================================
+# BACKTEST PERIOD
+# ==========================================
 
 DAYS_BACK = 90
 
-# =========================
+# Reject data if even one expected minute is missing.
+STRICT_DATA_VALIDATION = True
+
+# ==========================================
 # SESSIONS
-# =========================
+# ==========================================
 
 SESSIONS = {
     "TOKYO": {
@@ -60,57 +63,60 @@ SESSIONS = {
     },
 }
 
-# =========================
+# ==========================================
 # STRATEGY
-# =========================
+# ==========================================
 
 STOP_LOSS_PCT = 0.0101
 RISK_REWARD = 2.0
+
+# Doji if body / full candle range <= 10%.
 DOJI_BODY_RATIO = 0.10
 
-# =========================
-# CAPITAL & RISK
-# =========================
+# ==========================================
+# CAPITAL AND RISK
+# ==========================================
 
 INITIAL_CAPITAL = 200.0
-
-# Risk 3.5% of current equity per trade.
 RISK_PER_TRADE = 0.035
-
-# Selected leverage.
 LEVERAGE = 10.0
 
-# =========================
-# XT FUTURES FEES
-# =========================
+# ==========================================
+# FEES AND SLIPPAGE
+# ==========================================
 
-# Standard account, taker entry and exit.
+# Taker fee per side.
 FEE_RATE = 0.0006
 
-# Conservative execution assumption.
+# Assumed adverse slippage per side.
 SLIPPAGE_RATE = 0.0001
 
-# =========================
+# ==========================================
 # DATA
-# =========================
+# ==========================================
 
-BASE_INTERVAL = "1m"
 API_LIMIT = 1500
 REQUEST_TIMEOUT = 30
-MAX_RETRIES = 5
+MAX_RETRIES = 6
+
+# A small delay between pages.
+REQUEST_DELAY_SECONDS = 0.15
 
 CACHE_DIR = "data_cache"
 
-# =========================
-# OUTPUT
-# =========================
-
-OUTPUT_DIR = "output"
-
-# =========================
+# ==========================================
 # EXECUTION
-# =========================
+# ==========================================
 
+# If SL and TP are both touched in one 1m candle,
+# assume SL happened first.
 CONSERVATIVE_SAME_CANDLE_EXIT = True
 
+# One open position at a time per symbol/timeframe.
 ALLOW_OVERLAPPING_TRADES = False
+
+# ==========================================
+# OUTPUT
+# ==========================================
+
+OUTPUT_DIR = "output"
