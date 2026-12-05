@@ -2,74 +2,82 @@ import os
 import numpy as np
 import pandas as pd
 
-from config import OUTPUT_DIR, INITIAL_CAPITAL
+from config import (
+    OUTPUT_DIR,
+    INITIAL_CAPITAL,
+)
 
 
-def calculate_profit_factor(pnls):
-    """
-    Profit Factor = total wins / absolute total losses.
-    """
-
-    pnls = pd.Series(pnls, dtype=float)
-
-    gross_profit = pnls[pnls > 0].sum()
-    gross_loss = abs(pnls[pnls < 0].sum())
-
-    if gross_loss == 0:
-        if gross_profit > 0:
-            return float("inf")
-        return 0.0
-
-    return gross_profit / gross_loss
-
-
-def calculate_max_drawdown(equity_values):
-    """
-    Calculate maximum drawdown as a percentage.
-    """
-
-    equity = pd.Series(
-        equity_values,
-        dtype=float
+def profit_factor(pnls):
+    pnls = pd.Series(
+        pnls,
+        dtype=float,
     )
 
-    if equity.empty:
+    gains = pnls[pnls > 0].sum()
+    losses = abs(pnls[pnls < 0].sum())
+
+    if losses == 0:
+        return float("inf") if gains > 0 else 0.0
+
+    return float(gains / losses)
+
+
+def max_drawdown(equity_values):
+    values = pd.Series(
+        equity_values,
+        dtype=float,
+    )
+
+    if values.empty:
         return 0.0
 
-    peaks = equity.cummax()
+    peaks = values.cummax()
 
-    drawdowns = (
-        (equity - peaks)
+    drawdown = (
+        (values - peaks)
         / peaks.replace(0, np.nan)
     ) * 100
 
     return abs(
-        float(drawdowns.min())
-    ) if not drawdowns.empty else 0.0
+        float(drawdown.min())
+    )
 
 
-def summarize_group(group):
-    """
-    Summary statistics for a group of trades.
-    """
-
-    closed = group[
+def closed_trades(group):
+    return group[
         group["status"].isin(["WIN", "LOSS"])
-    ].copy()
+    ].copy().sort_values(
+        "exit_time"
+    )
 
-    open_trades = group[
-        group["status"] == "OPEN"
-    ]
+
+def calculate_account_stats(group):
+    """
+    Calculate metrics for one independent account stream.
+    """
+
+    group = group.sort_values(
+        "entry_time"
+    )
+
+    closed = closed_trades(group)
+
+    open_count = int(
+        (group["status"] == "OPEN").sum()
+    )
 
     if closed.empty:
 
         return {
-            "trades": 0,
+            "total_trades": len(group),
+            "closed_trades": 0,
+            "open_trades": open_count,
             "wins": 0,
             "losses": 0,
-            "open_trades": len(open_trades),
             "win_rate_pct": 0.0,
             "net_pnl_usdt": 0.0,
+            "final_equity": INITIAL_CAPITAL,
             "return_pct": 0.0,
             "profit_factor": 0.0,
             "average_r": 0.0,
@@ -77,61 +85,57 @@ def summarize_group(group):
             "max_drawdown_pct": 0.0,
         }
 
-    closed = closed.sort_values(
-        "entry_time"
-    )
-
     pnls = closed["net_pnl_usdt"].astype(float)
 
     wins = int((pnls > 0).sum())
     losses = int((pnls <= 0).sum())
 
+    net_pnl = float(pnls.sum())
+
+    final_equity = (
+        INITIAL_CAPITAL + net_pnl
+    )
+
     win_rate = (
         wins / len(closed) * 100
     )
 
-    net_pnl = float(pnls.sum())
-
-    starting_equity = float(
-        closed.iloc[0]["equity_before"]
-    )
-
-    return_pct = (
-        net_pnl / starting_equity * 100
-        if starting_equity > 0
-        else 0.0
-    )
-
     r_values = closed["net_r"].dropna()
 
-    equity_values = [starting_equity]
+    equity = [INITIAL_CAPITAL]
 
-    running_equity = starting_equity
+    running = INITIAL_CAPITAL
 
     for pnl in pnls:
-        running_equity += float(pnl)
-        equity_values.append(running_equity)
+        running += float(pnl)
+        equity.append(running)
 
     return {
-        "trades": len(closed),
+        "total_trades": len(group),
+        "closed_trades": len(closed),
+        "open_trades": open_count,
         "wins": wins,
         "losses": losses,
-        "open_trades": len(open_trades),
         "win_rate_pct": win_rate,
         "net_pnl_usdt": net_pnl,
-        "return_pct": return_pct,
-        "profit_factor": calculate_profit_factor(pnls),
-        "average_r": float(r_values.mean()) if not r_values.empty else 0.0,
-        "total_r": float(r_values.sum()) if not r_values.empty else 0.0,
-        "max_drawdown_pct": calculate_max_drawdown(equity_values),
+        "final_equity": final_equity,
+        "return_pct": (
+            (final_equity / INITIAL_CAPITAL) - 1
+        ) * 100,
+        "profit_factor": profit_factor(pnls),
+        "average_r": (
+            float(r_values.mean())
+            if not r_values.empty else 0.0
+        ),
+        "total_r": (
+            float(r_values.sum())
+            if not r_values.empty else 0.0
+        ),
+        "max_drawdown_pct": max_drawdown(equity),
     }
 
 
 def create_summary(trades):
-    """
-    Overall summary by symbol and timeframe.
-    """
-
     rows = []
 
     if trades.empty:
@@ -141,82 +145,86 @@ def create_summary(trades):
         ["symbol", "timeframe"]
     ):
 
-        stats = summarize_group(group)
+        stats = calculate_account_stats(group)
 
         stats["symbol"] = symbol
         stats["timeframe"] = timeframe
 
         rows.append(stats)
 
-    summary = pd.DataFrame(rows)
+    result = pd.DataFrame(rows)
 
-    if not summary.empty:
+    columns = [
+        "symbol",
+        "timeframe",
+        "total_trades",
+        "closed_trades",
+        "open_trades",
+        "wins",
+        "losses",
+        "win_rate_pct",
+        "net_pnl_usdt",
+        "final_equity",
+        "return_pct",
+        "profit_factor",
+        "average_r",
+        "total_r",
+        "max_drawdown_pct",
+    ]
 
-        summary = summary[
-            [
-                "symbol",
-                "timeframe",
-                "trades",
-                "wins",
-                "losses",
-                "open_trades",
-                "win_rate_pct",
-                "net_pnl_usdt",
-                "return_pct",
-                "profit_factor",
-                "average_r",
-                "total_r",
-                "max_drawdown_pct",
-            ]
-        ]
-
-    return summary
+    return result[columns]
 
 
 def create_session_analysis(trades):
-    """
-    Session-level statistics.
-
-    Drawdown is intentionally not reported here:
-    each session is only a subset of the symbol/timeframe
-    account's trade sequence.
-    """
-
     rows = []
 
     if trades.empty:
         return pd.DataFrame()
 
-    for (symbol, timeframe, session), group in trades.groupby(
+    for (
+        symbol,
+        timeframe,
+        session,
+    ), group in trades.groupby(
         ["symbol", "timeframe", "session"]
     ):
 
-        stats = summarize_group(group)
+        closed = closed_trades(group)
+
+        pnls = closed["net_pnl_usdt"].astype(float)
+
+        wins = int((pnls > 0).sum())
+        losses = int((pnls <= 0).sum())
+
+        count = len(closed)
 
         rows.append({
             "symbol": symbol,
             "timeframe": timeframe,
             "session": session,
-            "trades": stats["trades"],
-            "wins": stats["wins"],
-            "losses": stats["losses"],
-            "open_trades": stats["open_trades"],
-            "win_rate_pct": stats["win_rate_pct"],
-            "net_pnl_usdt": stats["net_pnl_usdt"],
-            "profit_factor": stats["profit_factor"],
-            "average_r": stats["average_r"],
-            "total_r": stats["total_r"],
+            "total_trades": len(group),
+            "closed_trades": count,
+            "open_trades": int(
+                (group["status"] == "OPEN").sum()
+            ),
+            "wins": wins,
+            "losses": losses,
+            "win_rate_pct": (
+                wins / count * 100
+                if count else 0.0
+            ),
+            "net_pnl_usdt": float(pnls.sum()),
+            "profit_factor": profit_factor(pnls),
+            "average_r": (
+                float(closed["net_r"].mean())
+                if count else 0.0
+            ),
         })
 
     return pd.DataFrame(rows)
 
 
 def create_equity_curve(trades):
-    """
-    Create a separate equity curve for every
-    symbol/timeframe combination.
-    """
-
     rows = []
 
     if trades.empty:
@@ -226,24 +234,19 @@ def create_equity_curve(trades):
         ["symbol", "timeframe"]
     ):
 
-        group = group.sort_values(
-            "entry_time"
-        )
+        group = closed_trades(group)
 
         equity = INITIAL_CAPITAL
 
         rows.append({
             "symbol": symbol,
             "timeframe": timeframe,
-            "time": group.iloc[0]["entry_time"],
+            "time": None,
             "equity": equity,
             "event": "START",
         })
 
         for _, trade in group.iterrows():
-
-            if trade["status"] == "OPEN":
-                continue
 
             equity += float(
                 trade["net_pnl_usdt"]
@@ -261,18 +264,13 @@ def create_equity_curve(trades):
 
 
 def create_ranking(summary):
-    """
-    Rank combinations by net profit,
-    then Profit Factor and win rate.
-    """
-
     if summary.empty:
         return pd.DataFrame()
 
     ranking = summary.copy()
 
     ranking = ranking[
-        ranking["trades"] > 0
+        ranking["closed_trades"] > 0
     ]
 
     if ranking.empty:
@@ -294,47 +292,59 @@ def create_ranking(summary):
     ranking.insert(
         0,
         "rank",
-        range(1, len(ranking) + 1)
+        range(1, len(ranking) + 1),
     )
 
     return ranking
 
 
-def format_report(summary, session_analysis, trades):
-    """
-    Build a readable TXT report.
-    """
-
+def create_report(
+    trades,
+    summary,
+    sessions,
+    start_time,
+    end_time,
+):
     lines = []
 
-    lines.append("=" * 70)
+    lines.append("=" * 75)
     lines.append("THIRD CANDLE SESSION BACKTEST REPORT")
-    lines.append("=" * 70)
+    lines.append("=" * 75)
+
+    lines.append(f"Start UTC: {start_time}")
+    lines.append(f"End UTC: {end_time}")
+    lines.append(f"Initial capital per test: ${INITIAL_CAPITAL:.2f}")
 
     lines.append(
-        f"Initial capital per test: ${INITIAL_CAPITAL:.2f}"
+        "Each symbol/timeframe uses an independent account."
     )
 
-    lines.append(
-        f"Total recorded trades: {len(trades)}"
-    )
+    lines.append("")
 
-    if not trades.empty:
+    if trades.empty:
+
+        lines.append("NO TRADES EXECUTED.")
+
+    else:
 
         closed = trades[
             trades["status"].isin(["WIN", "LOSS"])
         ]
 
-        open_trades = trades[
+        opened = trades[
             trades["status"] == "OPEN"
         ]
+
+        lines.append(
+            f"Executed trades: {len(trades)}"
+        )
 
         lines.append(
             f"Closed trades: {len(closed)}"
         )
 
         lines.append(
-            f"Open trades: {len(open_trades)}"
+            f"Open trades: {len(opened)}"
         )
 
         if not closed.empty:
@@ -343,197 +353,192 @@ def format_report(summary, session_analysis, trades):
                 (closed["net_pnl_usdt"] > 0).sum()
             )
 
-            win_rate = (
-                wins / len(closed) * 100
+            lines.append(
+                f"Pooled win rate: "
+                f"{wins / len(closed) * 100:.2f}%"
             )
 
             lines.append(
-                f"Combined recorded win rate: {win_rate:.2f}%"
-            )
-
-            lines.append(
-                "Note: combined figures pool independent "
-                "symbol/timeframe tests and are not one portfolio."
+                "Warning: pooled statistics combine "
+                "independent tests and are not one portfolio."
             )
 
     lines.append("")
-    lines.append("-" * 70)
-    lines.append("SYMBOL / TIMEFRAME RESULTS")
-    lines.append("-" * 70)
+    lines.append("-" * 75)
+    lines.append("SYMBOL / TIMEFRAME PERFORMANCE")
+    lines.append("-" * 75)
 
     if summary.empty:
-        lines.append("No closed trades.")
+        lines.append("No results.")
 
     else:
 
         for _, row in summary.iterrows():
 
+            pf = row["profit_factor"]
+
+            pf_text = (
+                "INF" if np.isinf(pf)
+                else f"{pf:.2f}"
+            )
+
             lines.append(
                 f"{row['symbol']} | {row['timeframe']} | "
-                f"Trades: {int(row['trades'])} | "
-                f"Win rate: {row['win_rate_pct']:.2f}% | "
-                f"Net PnL: ${row['net_pnl_usdt']:.2f} | "
-                f"PF: {row['profit_factor']:.2f} | "
-                f"Avg R: {row['average_r']:.2f} | "
-                f"Max DD: {row['max_drawdown_pct']:.2f}%"
+                f"Closed={int(row['closed_trades'])} | "
+                f"Open={int(row['open_trades'])} | "
+                f"WinRate={row['win_rate_pct']:.2f}% | "
+                f"PnL=${row['net_pnl_usdt']:.2f} | "
+                f"Final=${row['final_equity']:.2f} | "
+                f"PF={pf_text} | "
+                f"AvgR={row['average_r']:.2f} | "
+                f"DD={row['max_drawdown_pct']:.2f}%"
             )
 
     lines.append("")
-    lines.append("-" * 70)
-    lines.append("SESSION RESULTS")
-    lines.append("-" * 70)
+    lines.append("-" * 75)
+    lines.append("SESSION PERFORMANCE")
+    lines.append("-" * 75)
 
-    if session_analysis.empty:
-        lines.append("No session trades.")
+    if sessions.empty:
+        lines.append("No session results.")
 
     else:
 
-        for _, row in session_analysis.iterrows():
+        for _, row in sessions.iterrows():
+
+            pf = row["profit_factor"]
+
+            pf_text = (
+                "INF" if np.isinf(pf)
+                else f"{pf:.2f}"
+            )
 
             lines.append(
                 f"{row['symbol']} | {row['timeframe']} | "
                 f"{row['session']} | "
-                f"Trades: {int(row['trades'])} | "
-                f"Win rate: {row['win_rate_pct']:.2f}% | "
-                f"Net PnL: ${row['net_pnl_usdt']:.2f} | "
-                f"PF: {row['profit_factor']:.2f}"
+                f"Trades={int(row['closed_trades'])} | "
+                f"WinRate={row['win_rate_pct']:.2f}% | "
+                f"PnL=${row['net_pnl_usdt']:.2f} | "
+                f"PF={pf_text}"
             )
 
     lines.append("")
-    lines.append("=" * 70)
-    lines.append("IMPORTANT LIMITATIONS")
-    lines.append("=" * 70)
+    lines.append("=" * 75)
+    lines.append("LIMITATIONS")
+    lines.append("=" * 75)
 
     lines.append(
-        "1. Each symbol/timeframe combination uses its own "
-        "$200 starting balance."
+        "1. Funding payments are not included."
     )
 
     lines.append(
-        "2. These results are not a combined multi-asset portfolio."
+        "2. Slippage is modeled as a fixed percentage."
     )
 
     lines.append(
-        "3. Funding payments are not included."
+        "3. Stop gaps may cause losses above planned risk."
     )
 
     lines.append(
-        "4. Slippage is modeled as a fixed percentage."
+        "4. Each symbol/timeframe is an independent account."
     )
 
     lines.append(
-        "5. Gaps through stop-loss can exceed the planned risk."
+        "5. Historical candle validation does not guarantee "
+        "perfect exchange execution simulation."
     )
 
     lines.append(
-        "6. Results depend on the quality and completeness "
-        "of downloaded exchange candles."
+        "6. Liquidation and maintenance-margin rules are not modeled."
+    )
+
+    lines.append(
+        "7. Exchange minimum order size and quantity precision "
+        "are not modeled."
     )
 
     return "\n".join(lines)
 
 
-def save_outputs(trades):
-    """
-    Save all output files.
-    """
-
+def save_outputs(
+    trades,
+    signals,
+    quality,
+    start_time,
+    end_time,
+):
     os.makedirs(
         OUTPUT_DIR,
-        exist_ok=True
+        exist_ok=True,
     )
 
-    trades_path = os.path.join(
-        OUTPUT_DIR,
-        "trades.csv"
-    )
+    summary = create_summary(trades)
 
-    summary_path = os.path.join(
-        OUTPUT_DIR,
-        "summary.csv"
-    )
+    sessions = create_session_analysis(trades)
 
-    session_path = os.path.join(
-        OUTPUT_DIR,
-        "session_analysis.csv"
-    )
+    equity = create_equity_curve(trades)
 
-    equity_path = os.path.join(
-        OUTPUT_DIR,
-        "equity_curve.csv"
-    )
+    ranking = create_ranking(summary)
 
-    ranking_path = os.path.join(
-        OUTPUT_DIR,
-        "symbol_ranking.csv"
-    )
-
-    report_path = os.path.join(
-        OUTPUT_DIR,
-        "report.txt"
+    report = create_report(
+        trades,
+        summary,
+        sessions,
+        start_time,
+        end_time,
     )
 
     trades.to_csv(
-        trades_path,
-        index=False
+        os.path.join(OUTPUT_DIR, "trades.csv"),
+        index=False,
     )
 
-    summary = create_summary(
-        trades
+    signals.to_csv(
+        os.path.join(OUTPUT_DIR, "signals.csv"),
+        index=False,
     )
 
-    session_analysis = create_session_analysis(
-        trades
-    )
-
-    equity_curve = create_equity_curve(
-        trades
-    )
-
-    ranking = create_ranking(
-        summary
+    quality.to_csv(
+        os.path.join(OUTPUT_DIR, "data_quality.csv"),
+        index=False,
     )
 
     summary.to_csv(
-        summary_path,
-        index=False
+        os.path.join(OUTPUT_DIR, "summary.csv"),
+        index=False,
     )
 
-    session_analysis.to_csv(
-        session_path,
-        index=False
+    sessions.to_csv(
+        os.path.join(OUTPUT_DIR, "session_analysis.csv"),
+        index=False,
     )
 
-    equity_curve.to_csv(
-        equity_path,
-        index=False
+    equity.to_csv(
+        os.path.join(OUTPUT_DIR, "equity_curve.csv"),
+        index=False,
     )
 
     ranking.to_csv(
-        ranking_path,
-        index=False
-    )
-
-    report = format_report(
-        summary,
-        session_analysis,
-        trades,
+        os.path.join(OUTPUT_DIR, "symbol_ranking.csv"),
+        index=False,
     )
 
     with open(
-        report_path,
+        os.path.join(OUTPUT_DIR, "report.txt"),
         "w",
-        encoding="utf-8"
+        encoding="utf-8",
     ) as file:
 
         file.write(report)
 
     print("\n" + report)
 
-    print("\nOUTPUT FILES SAVED:")
-    print(trades_path)
-    print(summary_path)
-    print(session_path)
-    print(equity_path)
-    print(ranking_path)
-    print(report_path)
+    print("\nOUTPUT FILES:")
+    print("trades.csv")
+    print("signals.csv")
+    print("data_quality.csv")
+    print("summary.csv")
+    print("session_analysis.csv")
+    print("equity_curve.csv")
+    print("symbol_ranking.csv")
+    print("report.txt")
