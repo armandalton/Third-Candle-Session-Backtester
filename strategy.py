@@ -10,10 +10,6 @@ from config import (
 
 
 def candle_color(candle):
-    """
-    Return GREEN, RED or DOJI.
-    """
-
     open_price = float(candle["open"])
     close_price = float(candle["close"])
 
@@ -26,9 +22,7 @@ def candle_color(candle):
     if candle_range <= 0:
         return "DOJI"
 
-    body_ratio = body / candle_range
-
-    if body_ratio <= DOJI_BODY_RATIO:
+    if body / candle_range <= DOJI_BODY_RATIO:
         return "DOJI"
 
     if close_price > open_price:
@@ -45,19 +39,12 @@ def build_session_candle(
     candle_start,
     timeframe_minutes,
 ):
-    """
-    Build one session-anchored candle
-    from complete 1-minute candles.
-
-    Reject incomplete candles and missing minutes.
-    """
-
     candle_end = (
         candle_start
         + pd.Timedelta(minutes=timeframe_minutes)
     )
 
-    expected_index = pd.date_range(
+    expected = pd.date_range(
         start=candle_start,
         periods=timeframe_minutes,
         freq="min",
@@ -72,7 +59,7 @@ def build_session_candle(
     if len(subset) != timeframe_minutes:
         return None
 
-    if not subset.index.equals(expected_index):
+    if not subset.index.equals(expected):
         return None
 
     return {
@@ -86,12 +73,10 @@ def build_session_candle(
     }
 
 
-def get_session_start(local_date, session_config):
-    """
-    Get the exact UTC start of a session.
-    ZoneInfo timezone names automatically handle DST.
-    """
-
+def get_session_start(
+    local_date,
+    session_config,
+):
     timezone = session_config["timezone"]
 
     local_start = pd.Timestamp(
@@ -108,11 +93,13 @@ def get_session_start(local_date, session_config):
 
 def get_signal_direction(candles):
     """
-    Determine signal direction from candle 3,
-    candle 2 or candle 4 according to the rules.
+    Candle 3 decides unless it is a doji.
 
-    Returns:
-        direction, signal_candle_number
+    If candle 3 is doji and candle 2 is not,
+    candle 2 direction is used.
+
+    If candles 2 and 3 are both dojis,
+    candle 4 decides.
     """
 
     candle_2 = candles[1]
@@ -121,24 +108,21 @@ def get_signal_direction(candles):
     color_2 = candle_color(candle_2)
     color_3 = candle_color(candle_3)
 
-    # Normal case: candle 3 decides.
     if color_3 == "GREEN":
         return "LONG", 3
 
     if color_3 == "RED":
         return "SHORT", 3
 
-    # Candle 3 is a doji, candle 2 is not.
-    if color_3 == "DOJI" and color_2 == "GREEN":
-        return "LONG", 3
+    if color_3 == "DOJI":
 
-    if color_3 == "DOJI" and color_2 == "RED":
-        return "SHORT", 3
+        if color_2 == "GREEN":
+            return "LONG", 3
 
-    # Candle 2 and candle 3 are both dojis.
-    # Wait for candle 4.
-    if color_2 == "DOJI" and color_3 == "DOJI":
+        if color_2 == "RED":
+            return "SHORT", 3
 
+        # Both candle 2 and candle 3 are dojis.
         if len(candles) < 4:
             return None, None
 
@@ -162,11 +146,6 @@ def generate_signals(
     start_time,
     end_time,
 ):
-    """
-    Generate one signal per session opening
-    for the requested timeframe.
-    """
-
     if minute_data.empty:
         return pd.DataFrame()
 
@@ -175,32 +154,15 @@ def generate_signals(
             f"Unsupported timeframe: {timeframe}"
         )
 
-    timeframe_minutes = TIMEFRAMES[timeframe]
+    minutes = TIMEFRAMES[timeframe]
 
-    start_time = pd.Timestamp(start_time)
-    end_time = pd.Timestamp(end_time)
+    start = pd.Timestamp(start_time).tz_convert("UTC")
+    end = pd.Timestamp(end_time).tz_convert("UTC")
 
-    if start_time.tzinfo is None:
-        start_time = start_time.tz_localize("UTC")
-    else:
-        start_time = start_time.tz_convert("UTC")
+    first_date = start.date() - timedelta(days=2)
+    last_date = end.date() + timedelta(days=1)
 
-    if end_time.tzinfo is None:
-        end_time = end_time.tz_localize("UTC")
-    else:
-        end_time = end_time.tz_convert("UTC")
-
-    # Include nearby local dates because
-    # session times differ from UTC dates.
-    first_date = (
-        start_time.date() - timedelta(days=2)
-    )
-
-    last_date = (
-        end_time.date() + timedelta(days=1)
-    )
-
-    local_dates = pd.date_range(
+    dates = pd.date_range(
         start=first_date,
         end=last_date,
         freq="D",
@@ -210,35 +172,29 @@ def generate_signals(
 
     for session_name, session_config in SESSIONS.items():
 
-        for date_timestamp in local_dates:
-
-            local_date = date_timestamp.date()
+        for date_timestamp in dates:
 
             session_start = get_session_start(
-                local_date,
+                date_timestamp.date(),
                 session_config,
             )
 
-            # First three candles are required.
-            # Candle 4 is needed only for the double-doji case.
             candles = []
 
-            for candle_number in range(1, 5):
+            # First three candles are mandatory.
+            for number in range(1, 4):
 
                 candle_start = (
                     session_start
                     + pd.Timedelta(
-                        minutes=(
-                            (candle_number - 1)
-                            * timeframe_minutes
-                        )
+                        minutes=(number - 1) * minutes
                     )
                 )
 
                 candle = build_session_candle(
                     minute_data,
                     candle_start,
-                    timeframe_minutes,
+                    minutes,
                 )
 
                 if candle is None:
@@ -249,7 +205,27 @@ def generate_signals(
             if len(candles) < 3:
                 continue
 
-            direction, signal_candle_number = (
+            # Determine whether candle 4 is required.
+            if (
+                candle_color(candles[1]) == "DOJI"
+                and candle_color(candles[2]) == "DOJI"
+            ):
+
+                candle_4_start = (
+                    session_start
+                    + pd.Timedelta(minutes=3 * minutes)
+                )
+
+                candle_4 = build_session_candle(
+                    minute_data,
+                    candle_4_start,
+                    minutes,
+                )
+
+                if candle_4 is not None:
+                    candles.append(candle_4)
+
+            direction, signal_number = (
                 get_signal_direction(candles)
             )
 
@@ -257,40 +233,27 @@ def generate_signals(
                 continue
 
             signal_candle = candles[
-                signal_candle_number - 1
+                signal_number - 1
             ]
 
             signal_time = signal_candle["end_time"]
 
-            # Do not use a signal outside the requested period.
-            if signal_time < start_time:
+            if signal_time < start or signal_time >= end:
                 continue
-
-            if signal_time >= end_time:
-                continue
-
-            entry_time = signal_time
 
             signals.append({
-
                 "symbol": symbol,
                 "timeframe": timeframe,
                 "session": session_name,
-
                 "direction": direction,
-
-                "signal_candle": signal_candle_number,
-
+                "signal_candle": signal_number,
                 "signal_time": signal_time,
-                "entry_time": entry_time,
-
+                "entry_time": signal_time,
+                "session_start": session_start,
                 "signal_open": signal_candle["open"],
                 "signal_high": signal_candle["high"],
                 "signal_low": signal_candle["low"],
                 "signal_close": signal_candle["close"],
-
-                "session_start": session_start,
-
             })
 
     if not signals:
@@ -302,13 +265,10 @@ def generate_signals(
         subset=[
             "symbol",
             "timeframe",
-            "session",
             "session_start",
         ]
     )
 
-    result = result.sort_values(
+    return result.sort_values(
         "entry_time"
-    )
-
-    return result.reset_index(drop=True)
+    ).reset_index(drop=True)
