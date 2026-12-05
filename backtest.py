@@ -319,17 +319,16 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     # XT data has shown a delay of approximately two minutes.
-# Exclude the two newest minutes from the requested range.
+    # Exclude the two newest minutes from the requested range.
 
-end_time = (
-    pd.Timestamp.now(tz="UTC").floor("min")
-    - pd.Timedelta(minutes=2)
-)
+    end_time = (
+        pd.Timestamp.now(tz="UTC").floor("min")
+        - pd.Timedelta(minutes=2)
+    )
 
-start_time = (
-    end_time - timedelta(days=DAYS_BACK)
-).floor("min")
-    
+    start_time = (
+        end_time - timedelta(days=DAYS_BACK)
+    ).floor("min")
 
     print("=" * 70)
     print("THIRD CANDLE SESSION BACKTESTER")
