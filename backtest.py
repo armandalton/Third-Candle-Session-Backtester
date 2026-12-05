@@ -1,3 +1,4 @@
+
 import os
 import pandas as pd
 
@@ -48,83 +49,54 @@ def exit_fill(raw_price, direction):
     return raw_price * (1 + SLIPPAGE_RATE)
 
 
-def simulate_trade(
-    minute_data,
-    signal,
-    equity,
-):
-    direction = signal["direction"]
+def simulate_trade(minute_data, signal, equity):
 
+    direction = signal["direction"]
     sign = 1 if direction == "LONG" else -1
 
-    entry_time = utc_timestamp(
-        signal["entry_time"]
-    )
+    entry_time = utc_timestamp(signal["entry_time"])
 
-    entry_idx = minute_data.index.searchsorted(
-        entry_time
-    )
+    entry_idx = minute_data.index.searchsorted(entry_time)
 
     if entry_idx >= len(minute_data):
         return None
 
     entry_bar = minute_data.iloc[entry_idx]
-
     actual_entry_time = minute_data.index[entry_idx]
 
     raw_entry = float(entry_bar["open"])
-
-    entry_price = entry_fill(
-        raw_entry,
-        direction,
-    )
+    entry_price = entry_fill(raw_entry, direction)
 
     if direction == "LONG":
 
-        stop_price = entry_price * (
-            1 - STOP_LOSS_PCT
-        )
-
+        stop_price = entry_price * (1 - STOP_LOSS_PCT)
         target_price = entry_price * (
             1 + STOP_LOSS_PCT * RISK_REWARD
         )
 
-        expected_stop_fill = (
-            stop_price * (1 - SLIPPAGE_RATE)
-        )
+        expected_stop_fill = stop_price * (1 - SLIPPAGE_RATE)
 
     else:
 
-        stop_price = entry_price * (
-            1 + STOP_LOSS_PCT
-        )
-
+        stop_price = entry_price * (1 + STOP_LOSS_PCT)
         target_price = entry_price * (
             1 - STOP_LOSS_PCT * RISK_REWARD
         )
 
-        expected_stop_fill = (
-            stop_price * (1 + SLIPPAGE_RATE)
-        )
+        expected_stop_fill = stop_price * (1 + SLIPPAGE_RATE)
 
     risk_budget = equity * RISK_PER_TRADE
 
-    # Expected loss per unit at stop, including
-    # entry and exit taker fees.
     loss_per_unit = (
         sign * (entry_price - expected_stop_fill)
-        + FEE_RATE * (
-            entry_price + expected_stop_fill
-        )
+        + FEE_RATE * (entry_price + expected_stop_fill)
     )
 
     if loss_per_unit <= 0:
         return None
 
     quantity = risk_budget / loss_per_unit
-
     notional = quantity * entry_price
-
     required_margin = notional / LEVERAGE
 
     if required_margin > equity:
@@ -145,22 +117,18 @@ def simulate_trade(
         if direction == "LONG":
 
             if open_price <= stop_price:
-
                 exit_price = open_price
                 exit_reason = "SL"
 
             elif open_price >= target_price:
-
                 exit_price = target_price
                 exit_reason = "TP"
 
             else:
-
                 hit_stop = low <= stop_price
                 hit_target = high >= target_price
 
                 if hit_stop and hit_target:
-
                     if CONSERVATIVE_SAME_CANDLE_EXIT:
                         exit_price = stop_price
                         exit_reason = "SL"
@@ -169,34 +137,28 @@ def simulate_trade(
                         exit_reason = "TP"
 
                 elif hit_stop:
-
                     exit_price = stop_price
                     exit_reason = "SL"
 
                 elif hit_target:
-
                     exit_price = target_price
                     exit_reason = "TP"
 
         else:
 
             if open_price >= stop_price:
-
                 exit_price = open_price
                 exit_reason = "SL"
 
             elif open_price <= target_price:
-
                 exit_price = target_price
                 exit_reason = "TP"
 
             else:
-
                 hit_stop = high >= stop_price
                 hit_target = low <= target_price
 
                 if hit_stop and hit_target:
-
                     if CONSERVATIVE_SAME_CANDLE_EXIT:
                         exit_price = stop_price
                         exit_reason = "SL"
@@ -205,12 +167,10 @@ def simulate_trade(
                         exit_reason = "TP"
 
                 elif hit_stop:
-
                     exit_price = stop_price
                     exit_reason = "SL"
 
                 elif hit_target:
-
                     exit_price = target_price
                     exit_reason = "TP"
 
@@ -218,40 +178,24 @@ def simulate_trade(
 
             exit_time = minute_data.index[i]
 
-            exit_price = exit_fill(
-                exit_price,
-                direction,
-            )
-
+            exit_price = exit_fill(exit_price, direction)
             break
 
-    # Still open at the end of available data.
     if exit_price is None:
 
-        last_close = float(
-            minute_data.iloc[-1]["close"]
-        )
+        last_close = float(minute_data.iloc[-1]["close"])
 
-        mark_price = exit_fill(
-            last_close,
-            direction,
-        )
+        mark_price = exit_fill(last_close, direction)
 
         unrealized_gross = (
-            sign
-            * quantity
-            * (mark_price - entry_price)
+            sign * quantity * (mark_price - entry_price)
         )
 
         estimated_fees = (
-            FEE_RATE
-            * quantity
-            * (entry_price + mark_price)
+            FEE_RATE * quantity * (entry_price + mark_price)
         )
 
-        unrealized_net = (
-            unrealized_gross - estimated_fees
-        )
+        unrealized_net = unrealized_gross - estimated_fees
 
         return {
             "symbol": signal["symbol"],
@@ -279,38 +223,20 @@ def simulate_trade(
             "net_r": None,
             "unrealized_pnl_usdt": unrealized_net,
             "unrealized_pnl_pct": (
-                unrealized_net / equity * 100
-                if equity > 0 else 0
+                unrealized_net / equity * 100 if equity > 0 else 0
             ),
         }
 
-    gross_pnl = (
-        sign
-        * quantity
-        * (exit_price - entry_price)
-    )
+    gross_pnl = sign * quantity * (exit_price - entry_price)
 
-    entry_fee = (
-        quantity * entry_price * FEE_RATE
-    )
-
-    exit_fee = (
-        quantity * exit_price * FEE_RATE
-    )
+    entry_fee = quantity * entry_price * FEE_RATE
+    exit_fee = quantity * exit_price * FEE_RATE
 
     total_fees = entry_fee + exit_fee
-
     net_pnl = gross_pnl - total_fees
 
-    net_pnl_pct = (
-        net_pnl / equity * 100
-        if equity > 0 else 0
-    )
-
-    net_r = (
-        net_pnl / risk_budget
-        if risk_budget > 0 else 0
-    )
+    net_pnl_pct = net_pnl / equity * 100 if equity > 0 else 0
+    net_r = net_pnl / risk_budget if risk_budget > 0 else 0
 
     status = "WIN" if net_pnl > 0 else "LOSS"
 
@@ -343,32 +269,22 @@ def simulate_trade(
     }
 
 
-def simulate_signals(
-    minute_data,
-    signals,
-):
+def simulate_signals(minute_data, signals):
+
     if signals.empty:
         return []
 
-    signals = signals.sort_values(
-        "entry_time"
-    )
+    signals = signals.sort_values("entry_time")
 
     results = []
-
     equity = INITIAL_CAPITAL
-
     last_exit_idx = -1
 
     for _, signal in signals.iterrows():
 
-        entry_time = utc_timestamp(
-            signal["entry_time"]
-        )
+        entry_time = utc_timestamp(signal["entry_time"])
 
-        entry_idx = minute_data.index.searchsorted(
-            entry_time
-        )
+        entry_idx = minute_data.index.searchsorted(entry_time)
 
         if entry_idx >= len(minute_data):
             continue
@@ -379,11 +295,7 @@ def simulate_signals(
         ):
             continue
 
-        result = simulate_trade(
-            minute_data,
-            signal,
-            equity,
-        )
+        result = simulate_trade(minute_data, signal, equity)
 
         if result is None:
             continue
@@ -403,16 +315,15 @@ def simulate_signals(
 
 
 def main():
-    os.makedirs(
-        OUTPUT_DIR,
-        exist_ok=True,
-    )
 
-    # End is the current minute boundary.
-    # The candle opening at this boundary is not yet closed.
-    end_time = pd.Timestamp.now(
-        tz="UTC"
-    ).floor("min")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    # Exclude the newest minute because XT may publish
+    # the latest closed candle with a short delay.
+    end_time = (
+        pd.Timestamp.now(tz="UTC").floor("min")
+        - pd.Timedelta(minutes=1)
+    )
 
     start_time = (
         end_time - timedelta(days=DAYS_BACK)
@@ -429,23 +340,18 @@ def main():
     print(f"Risk per trade: {RISK_PER_TRADE * 100:.2f}%")
     print(f"Leverage: {LEVERAGE}x")
     print(f"Stop loss: {STOP_LOSS_PCT * 100:.2f}%")
-    print(
-        f"Take profit: "
-        f"{STOP_LOSS_PCT * RISK_REWARD * 100:.2f}%"
-    )
+    print(f"Take profit: {STOP_LOSS_PCT * RISK_REWARD * 100:.2f}%")
     print(f"Taker fee per side: {FEE_RATE * 100:.3f}%")
     print(f"Slippage per side: {SLIPPAGE_RATE * 100:.3f}%")
-
     print("=" * 70)
 
     all_trades = []
     all_signals = []
     quality_rows = []
 
-    # Download and validate every symbol BEFORE
-    # starting any backtest.
     datasets = {}
 
+    # Download and validate every symbol first.
     for symbol in SYMBOLS:
 
         print(f"\n[DATA] {symbol.upper()}")
@@ -464,7 +370,6 @@ def main():
         )
 
         quality_rows.append(quality)
-
         datasets[symbol] = df
 
         print(
@@ -472,7 +377,6 @@ def main():
             f"{quality['actual_candles']} candles"
         )
 
-    # Do not begin if even one symbol failed.
     if len(datasets) != len(SYMBOLS):
         raise RuntimeError(
             "Not all symbols passed data validation. "
@@ -501,9 +405,7 @@ def main():
             )
 
             if not signals.empty:
-                all_signals.extend(
-                    signals.to_dict("records")
-                )
+                all_signals.extend(signals.to_dict("records"))
 
             trades = simulate_signals(
                 minute_data,
@@ -538,7 +440,6 @@ def main():
     print(f"Executed trades: {len(trades_df)}")
 
     if not trades_df.empty:
-
         print(
             "Closed trades: "
             f"{trades_df['status'].isin(['WIN', 'LOSS']).sum()}"
