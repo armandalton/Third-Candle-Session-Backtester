@@ -20,11 +20,8 @@ from validation import (
 )
 
 
-# =========================================================
-# TIME HELPERS
-# =========================================================
-
 def to_utc(value):
+
     timestamp = pd.Timestamp(value)
 
     if timestamp.tzinfo is None:
@@ -40,6 +37,7 @@ def to_milliseconds(value):
 
 
 def normalize_timestamp(value):
+
     value = int(value)
 
     if value < 100_000_000_000:
@@ -48,24 +46,17 @@ def normalize_timestamp(value):
     return value
 
 
-# =========================================================
-# HTTP SESSION
-# =========================================================
-
 def create_session():
+
     session = requests.Session()
 
     session.headers.update({
         "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent": "ThirdCandleBacktester/3.0",
+        "User-Agent": "ThirdCandleBacktester/4.0",
     })
 
     return session
 
-
-# =========================================================
-# XT API REQUEST
-# =========================================================
 
 def request_page(
     session,
@@ -73,6 +64,7 @@ def request_page(
     start_ms,
     end_ms,
 ):
+
     url = BASE_URL + KLINE_ENDPOINT
 
     params = {
@@ -96,41 +88,29 @@ def request_page(
             )
 
             if response.status_code == 429:
-                raise RuntimeError(
-                    "XT rate limit: HTTP 429"
-                )
+                raise RuntimeError("XT rate limit: HTTP 429")
 
             response.raise_for_status()
 
             payload = response.json()
 
             if not isinstance(payload, dict):
-                raise RuntimeError(
-                    "XT returned an invalid JSON object."
-                )
+                raise RuntimeError("XT returned invalid JSON object.")
 
             if str(payload.get("returnCode")) != "0":
-                raise RuntimeError(
-                    f"XT API error: {payload}"
-                )
+                raise RuntimeError(f"XT API error: {payload}")
 
             rows = payload.get("result")
 
             if not isinstance(rows, list):
-                raise RuntimeError(
-                    f"Invalid result format: {payload}"
-                )
+                raise RuntimeError(f"Invalid result format: {payload}")
 
             return rows
 
         except Exception as exc:
 
             last_error = exc
-
-            wait = min(
-                2 ** attempt,
-                60,
-            )
+            wait = min(2 ** attempt, 60)
 
             print(
                 f"[RETRY] {symbol} | "
@@ -146,10 +126,6 @@ def request_page(
     )
 
 
-# =========================================================
-# PARSE API RESPONSE
-# =========================================================
-
 def parse_rows(rows):
 
     parsed = []
@@ -158,9 +134,7 @@ def parse_rows(rows):
 
         try:
 
-            timestamp = normalize_timestamp(
-                row["t"]
-            )
+            timestamp = normalize_timestamp(row["t"])
 
             parsed.append({
                 "timestamp": timestamp,
@@ -172,12 +146,7 @@ def parse_rows(rows):
                 "turnover": float(row.get("v", 0)),
             })
 
-        except (
-            KeyError,
-            TypeError,
-            ValueError,
-        ):
-
+        except (KeyError, TypeError, ValueError):
             continue
 
     if not parsed:
@@ -191,64 +160,37 @@ def parse_rows(rows):
         utc=True,
     )
 
-    df = df.drop_duplicates(
-        subset=["timestamp"]
-    )
-
-    df = df.sort_values(
-        "timestamp"
-    )
-
-    df = df.set_index(
-        "timestamp"
-    )
+    df = df.drop_duplicates(subset=["timestamp"])
+    df = df.sort_values("timestamp")
+    df = df.set_index("timestamp")
 
     return df
 
-
-# =========================================================
-# FULL HISTORICAL DOWNLOAD
-# BACKWARD PAGINATION
-# =========================================================
 
 def download_ohlcv(
     symbol,
     start_time,
     end_time,
 ):
-    """
-    Download the entire requested 1-minute range.
-
-    Pagination direction:
-        Newest candles -> Older candles.
-
-    Each next request uses the oldest timestamp
-    received in the previous page.
-
-    Short pages do not mean the download is complete.
-
-    Final validation requires every expected minute.
-    """
 
     start = to_utc(start_time)
     end = to_utc(end_time)
 
+    if end <= start:
+        raise ValueError("end_time must be after start_time.")
+
     start_ms = to_milliseconds(start)
 
-    # End time is exclusive.
+    # end_time is exclusive.
     end_ms = to_milliseconds(end) - 1
 
     session = create_session()
 
     all_pages = []
-
-    # Begin at the end of the requested period.
     cursor_end_ms = end_ms
-
     previous_oldest_ms = None
 
     total_downloaded = 0
-
     page_number = 0
 
     try:
@@ -268,10 +210,8 @@ def download_ohlcv(
 
                 raise DataValidationError(
                     f"{symbol}: XT returned an empty page "
-                    f"before reaching the beginning of "
-                    f"the requested period. "
-                    f"Page={page_number}, "
-                    f"Cursor={pd.to_datetime(cursor_end_ms, unit='ms', utc=True)}"
+                    f"before reaching the beginning of the "
+                    f"requested period. Page={page_number}"
                 )
 
             page = parse_rows(rows)
@@ -279,12 +219,10 @@ def download_ohlcv(
             if page.empty:
 
                 raise DataValidationError(
-                    f"{symbol}: API returned rows "
-                    f"but none could be parsed. "
-                    f"Page={page_number}"
+                    f"{symbol}: API returned rows but none "
+                    f"could be parsed. Page={page_number}"
                 )
 
-            # Keep only the requested time range.
             page = page[
                 (page.index >= start)
                 & (page.index < end)
@@ -308,7 +246,6 @@ def download_ohlcv(
                 page.index.max().timestamp() * 1000
             )
 
-            # Ensure that each page moves backward.
             if previous_oldest_ms is not None:
 
                 if oldest_ms >= previous_oldest_ms:
@@ -322,9 +259,7 @@ def download_ohlcv(
                     )
 
             all_pages.append(page)
-
             total_downloaded += len(page)
-
             previous_oldest_ms = oldest_ms
 
             print(
@@ -336,14 +271,10 @@ def download_ohlcv(
                 f"newest={page.index.max()}"
             )
 
-            # We have reached the beginning.
             if oldest_ms <= start_ms:
                 break
 
-            # Move the next request backward.
-            # Adding 1 ms allows the boundary candle
-            # to be included regardless of whether
-            # XT treats endTime as inclusive or exclusive.
+            # Request the page immediately before this one.
             next_cursor_end_ms = oldest_ms + 1
 
             if next_cursor_end_ms >= cursor_end_ms:
@@ -355,12 +286,9 @@ def download_ohlcv(
 
             cursor_end_ms = next_cursor_end_ms
 
-            time.sleep(
-                REQUEST_DELAY_SECONDS
-            )
+            time.sleep(REQUEST_DELAY_SECONDS)
 
     finally:
-
         session.close()
 
     if not all_pages:
@@ -369,12 +297,8 @@ def download_ohlcv(
             f"{symbol}: no historical data downloaded."
         )
 
-    # Combine every downloaded page.
-    df = pd.concat(
-        all_pages
-    )
+    df = pd.concat(all_pages)
 
-    # Remove overlapping boundary candles.
     df = df[
         ~df.index.duplicated(keep="last")
     ]
@@ -386,7 +310,6 @@ def download_ohlcv(
         & (df.index < end)
     ]
 
-    # Mandatory full-period validation.
     quality = validate_ohlcv(
         df,
         symbol,
@@ -404,10 +327,6 @@ def download_ohlcv(
     return df
 
 
-# =========================================================
-# CACHE
-# =========================================================
-
 def cache_path(
     symbol,
     start_time,
@@ -417,19 +336,10 @@ def cache_path(
     start_ms = to_milliseconds(start_time)
     end_ms = to_milliseconds(end_time)
 
-    filename = (
-        f"{symbol}_{start_ms}_{end_ms}_1m.csv"
-    )
+    filename = f"{symbol}_{start_ms}_{end_ms}_1m.csv"
 
-    return os.path.join(
-        CACHE_DIR,
-        filename,
-    )
+    return os.path.join(CACHE_DIR, filename)
 
-
-# =========================================================
-# FETCH DATA
-# =========================================================
 
 def fetch_ohlcv(
     symbol,
@@ -437,10 +347,7 @@ def fetch_ohlcv(
     end_time,
 ):
 
-    os.makedirs(
-        CACHE_DIR,
-        exist_ok=True,
-    )
+    os.makedirs(CACHE_DIR, exist_ok=True)
 
     path = cache_path(
         symbol,
@@ -448,12 +355,9 @@ def fetch_ohlcv(
         end_time,
     )
 
-    # Try existing cache first.
     if os.path.exists(path):
 
-        print(
-            f"[CACHE] Checking {symbol}"
-        )
+        print(f"[CACHE] Checking {symbol}")
 
         try:
 
@@ -486,16 +390,11 @@ def fetch_ohlcv(
 
         except Exception as exc:
 
-            print(
-                f"[CACHE INVALID] {symbol}: {exc}"
-            )
+            print(f"[CACHE INVALID] {symbol}: {exc}")
 
             os.remove(path)
 
-    # Download fresh historical data.
-    print(
-        f"[DOWNLOAD START] {symbol}"
-    )
+    print(f"[DOWNLOAD START] {symbol}")
 
     df = download_ohlcv(
         symbol,
@@ -503,7 +402,7 @@ def fetch_ohlcv(
         end_time,
     )
 
-    # Save only fully validated data.
+    # Cache only fully validated data.
     df.to_csv(path)
 
     print(
