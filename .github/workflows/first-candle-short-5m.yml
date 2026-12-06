@@ -1,0 +1,55 @@
+
+name: First Candle SHORT 5m Backtest
+
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - "first_candle_short_5m.py"
+      - "requirements.txt"
+      - ".github/workflows/first-candle-short-5m.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-candle-short-5m
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: |
+          python -m py_compile first_candle_short_5m.py
+
+      - name: Run 5m backtest
+        run: |
+          python -u first_candle_short_5m.py
+
+      - name: Upload backtest results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-candle-short-5m-results
+          path: first_candle_5m_results/
+          if-no-files-found: warn
+          retention-days: 30
