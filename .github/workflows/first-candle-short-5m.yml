@@ -1,4 +1,5 @@
 
+
 name: First Candle SHORT 5m Backtest
 
 on:
@@ -41,11 +42,11 @@ jobs:
         run: |
           python -m py_compile first_candle_short_5m.py
 
-      - name: Run 5m backtest
+      - name: Run backtest
         run: |
           python -u first_candle_short_5m.py
 
-      - name: Upload backtest results
+      - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
