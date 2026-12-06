@@ -42,7 +42,6 @@ MAX_RETRIES = 5
 MAX_REPAIR_ROUNDS = 4
 REQUEST_DELAY = 0.20
 
-# Keep away from the latest candles to avoid XT publication delays.
 END_SAFETY_MINUTES = 90
 
 API_URL = (
@@ -81,13 +80,11 @@ SESSION_CONFIG = [
 def get_backtest_range():
     now = pd.Timestamp.now(tz="UTC")
 
-    # Exclude the latest 30 minutes from the dataset.
     end_time = (
         now.floor("5min")
         - pd.Timedelta(minutes=END_SAFETY_MINUTES)
     )
 
-    # Exactly six calendar months before end_time.
     start_time = (
         end_time - pd.DateOffset(months=6)
     ).floor("5min")
@@ -119,6 +116,7 @@ EXPECTED_CANDLES = len(EXPECTED_INDEX)
 # ============================================================
 
 HTTP = requests.Session()
+
 HTTP.headers.update(
     {
         "User-Agent": "Mozilla/5.0 XT-5m-Backtester",
@@ -152,10 +150,12 @@ def request_klines(symbol, start_ms, end_ms, limit=1500):
 
             if response.status_code == 429:
                 wait = min(2 ** attempt, 30)
+
                 print(
                     f"{symbol}: rate limited; "
                     f"waiting {wait}s"
                 )
+
                 time.sleep(wait)
                 continue
 
@@ -193,6 +193,7 @@ def request_klines(symbol, start_ms, end_ms, limit=1500):
                     f"{symbol}: request attempt "
                     f"{attempt + 1} failed: {exc}"
                 )
+
                 time.sleep(wait)
 
     raise RuntimeError(
@@ -277,6 +278,7 @@ def parse_rows(symbol, rows):
 
     raw = raw.dropna()
     raw = raw.sort_values("timestamp")
+
     raw = raw.drop_duplicates(
         subset="timestamp",
         keep="last",
@@ -310,8 +312,9 @@ def download_initial_data(symbol):
             end_ms,
         )
 
-        # Request end is inclusive; our dataset end is exclusive.
-        request_end = next_cursor - 1
+        # Request one additional candle beyond the chunk boundary.
+        # Extra candles are removed by the date filter below.
+        request_end = next_cursor + CANDLE_MS - 1
 
         rows = request_klines(
             symbol=symbol,
@@ -332,6 +335,7 @@ def download_initial_data(symbol):
 
     df = parse_rows(symbol, all_rows)
 
+    # Keep only candles inside the exact six-month interval.
     df = df[
         (df.index >= START_TIME)
         & (df.index < END_TIME)
@@ -405,7 +409,10 @@ def repair_missing_data(symbol, df):
                     part[-1].timestamp() * 1000
                 )
 
-                request_end = last_ms + CANDLE_MS - 1
+                # Request one extra candle after the missing candle.
+                request_end = (
+                    last_ms + (2 * CANDLE_MS) - 1
+                )
 
                 rows = request_klines(
                     symbol=symbol,
@@ -427,6 +434,7 @@ def repair_missing_data(symbol, df):
 
             df = pd.concat([df, repaired])
             df = df.sort_index()
+
             df = df[
                 ~df.index.duplicated(keep="last")
             ]
@@ -528,7 +536,6 @@ def validate_data(symbol, df):
             f"{symbol}: invalid OHLC candle found"
         )
 
-    # Reindex only after missing-data validation.
     df = df.reindex(EXPECTED_INDEX)
 
     print(
@@ -608,7 +615,7 @@ def generate_signals(df, symbol):
             ):
                 continue
 
-            # Retain the previous project's Sunday exclusion.
+            # Exclude Sunday sessions.
             if session_start.weekday() == 6:
                 continue
 
@@ -634,8 +641,7 @@ def generate_signals(df, symbol):
                 candle_open = float(candle["open"])
                 candle_close = float(candle["close"])
 
-                # Strictly red: close < open.
-                # Doji is not considered red.
+                # Strictly red. Doji is not red.
                 if candle_close < candle_open:
                     selected_position = position
                     selected_candle = candle
@@ -681,7 +687,6 @@ def generate_signals(df, symbol):
         )
     )
 
-    # Prevent duplicate session signals.
     unique_signals = []
     seen = set()
 
@@ -715,7 +720,6 @@ def simulate_trades(df, signals, symbol):
         entry_index = signal["entry_index"]
 
         # One open position per symbol.
-        # Do not open a new position at or before previous exit.
         if (
             last_exit_time is not None
             and entry_time <= last_exit_time
@@ -765,7 +769,6 @@ def simulate_trades(df, signals, symbol):
             continue
 
         notional = quantity * entry_price
-
         entry_fee = notional * TAKER_FEE
 
         exit_price = None
@@ -801,7 +804,6 @@ def simulate_trades(df, signals, symbol):
                 break
 
             if stop_hit:
-                # A gap above stop produces a worse exit.
                 raw_exit = max(
                     stop_price,
                     candle_open,
@@ -816,7 +818,6 @@ def simulate_trades(df, signals, symbol):
                 break
 
             if target_hit:
-                # A gap below target uses the candle open.
                 raw_exit = min(
                     target_price,
                     candle_open,
@@ -858,8 +859,6 @@ def simulate_trades(df, signals, symbol):
                 }
             )
 
-            # No more trades can be simulated after this
-            # position because it remains open at dataset end.
             break
 
         exit_notional = quantity * exit_price
@@ -1129,10 +1128,12 @@ def main():
     print("Timeframe:", TIMEFRAME)
     print("Start UTC:", START_TIME.isoformat())
     print("End UTC:", END_TIME.isoformat())
+
     print(
         "Range duration days:",
         (END_TIME - START_TIME).total_seconds() / 86400,
     )
+
     print("Expected candles per symbol:", EXPECTED_CANDLES)
     print("Symbols:", SYMBOLS)
     print("Direction: SHORT only")
@@ -1147,9 +1148,9 @@ def main():
     print("Slippage per side:", SLIPPAGE * 100, "%")
     print("Sunday sessions excluded")
     print("End safety margin:", END_SAFETY_MINUTES, "minutes")
+
     print("=" * 72)
 
-    # Download and validate all symbols before running simulations.
     datasets = {}
 
     for symbol in SYMBOLS:
