@@ -43,7 +43,7 @@ MAX_REPAIR_ROUNDS = 4
 REQUEST_DELAY = 0.20
 
 # Keep away from the latest candles to avoid XT publication delays.
-END_SAFETY_MINUTES = 30
+END_SAFETY_MINUTES = 90
 
 API_URL = (
     "https://fapi.xt.com/future/market/v1/public/q/kline"
