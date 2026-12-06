@@ -74,7 +74,7 @@ SESSION_CONFIG = [
 
 
 # ============================================================
-# BACKTEST DATE RANGE
+# BACKTEST DATE RANGE - LAST 12 MONTHS
 # ============================================================
 
 def get_backtest_range():
@@ -86,7 +86,7 @@ def get_backtest_range():
     )
 
     start_time = (
-        end_time - pd.DateOffset(months=6)
+        end_time - pd.DateOffset(months=12)
     ).floor("5min")
 
     if end_time <= start_time:
@@ -150,12 +150,10 @@ def request_klines(symbol, start_ms, end_ms, limit=1500):
 
             if response.status_code == 429:
                 wait = min(2 ** attempt, 30)
-
                 print(
                     f"{symbol}: rate limited; "
                     f"waiting {wait}s"
                 )
-
                 time.sleep(wait)
                 continue
 
@@ -312,8 +310,6 @@ def download_initial_data(symbol):
             end_ms,
         )
 
-        # Request one additional candle beyond the chunk boundary.
-        # Extra candles are removed by the date filter below.
         request_end = next_cursor + CANDLE_MS - 1
 
         rows = request_klines(
@@ -335,7 +331,7 @@ def download_initial_data(symbol):
 
     df = parse_rows(symbol, all_rows)
 
-    # Keep only candles inside the exact six-month interval.
+    # Keep only candles inside the exact one-year interval.
     df = df[
         (df.index >= START_TIME)
         & (df.index < END_TIME)
@@ -409,7 +405,6 @@ def repair_missing_data(symbol, df):
                     part[-1].timestamp() * 1000
                 )
 
-                # Request one extra candle after the missing candle.
                 request_end = (
                     last_ms + (2 * CANDLE_MS) - 1
                 )
@@ -615,8 +610,8 @@ def generate_signals(df, symbol):
             ):
                 continue
 
-            # Exclude Sunday sessions.
-            if session_start.weekday() == 6:
+            # Exclude Sunday sessions based on local session date.
+            if local_session_start.weekday() == 6:
                 continue
 
             first_position = df.index.get_indexer(
@@ -1121,7 +1116,7 @@ def save_combined_results(
 
 def main():
     print("=" * 72)
-    print("FIRST RED CANDLE SESSION SHORT BACKTEST")
+    print("FIRST RED CANDLE SESSION SHORT BACKTEST - 1 YEAR")
     print("=" * 72)
 
     print("Data source: XT USDT-M Futures")
